@@ -3,7 +3,17 @@
 // src/llm from this page; settings are written through chrome.storage, with no worker command.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
-import { listModels, MAX_CONTEXT_WINDOW, MIN_CONTEXT_WINDOW, testClefFlashConnection } from '@src/llm';
+import {
+  CLEF_FLASH_KEY_ID,
+  listModels,
+  MAX_CONTEXT_WINDOW,
+  MIN_CONTEXT_WINDOW,
+  OLLAMA_CLEF_DEFAULT_MODEL,
+  OLLAMA_SYSTEMONE_URL,
+  OPENROUTER_JEV_DEFAULT_MODEL,
+  OPENROUTER_SYSTEMONE_URL,
+  testClefFlashConnection,
+} from '@src/llm';
 import type { ConnectionResult, ModelList, ProviderKind } from '@src/llm';
 import type { ReasoningEffort } from '@src/llm/catalogue';
 import {
@@ -900,14 +910,28 @@ export function OriginFix({ kind }: { kind: ProviderKind }) {
 
 function ClefFlashCard() {
   const settings = useStorage(settingsStorage, DEFAULT_SETTINGS);
+  const providers = useStorage(providersStorage, EMPTY_PROVIDERS);
+  const keys = useStorage(keysStorage, EMPTY_KEYS);
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [testing, setTesting] = useState(false);
+
+  const explicitKey = keys[CLEF_FLASH_KEY_ID] ?? '';
+  const openrouterFallbackKey = settings.clefFlashUrl.toLowerCase().includes('openrouter.ai')
+    ? (providers.find(p => p.kind === 'openrouter' && keys[p.id])?.id ?? null)
+    : null;
+  const effectiveKey = explicitKey || (openrouterFallbackKey ? (keys[openrouterFallbackKey] ?? '') : '');
+
+  const applyPreset = (url: string, model: string) => {
+    setStatus(null);
+    void settingsStorage.set(s => ({ ...s, clefFlashUrl: url, clefFlashModel: model }));
+  };
 
   const runTest = async () => {
     setTesting(true);
     const res = await testClefFlashConnection({
       ollamaUrl: settings.clefFlashUrl,
       model: settings.clefFlashModel,
+      apiKey: effectiveKey,
     });
     setTesting(false);
     setStatus(
@@ -919,14 +943,30 @@ function ClefFlashCard() {
 
   return (
     <SettingsCard title={t('clefFlash.title')} description={t('clefFlash.hint')} className="flex flex-col gap-3">
-      <label className="flex items-center gap-2.5 text-sm">
-        <input
-          type="checkbox"
-          checked={settings.clefFlashEnabled}
-          onChange={e => void settingsStorage.set(s => ({ ...s, clefFlashEnabled: e.target.checked }))}
-        />
-        <span>{t('clefFlash.enable')}</span>
-      </label>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <label className="flex items-center gap-2.5 text-sm">
+          <input
+            type="checkbox"
+            checked={settings.clefFlashEnabled}
+            onChange={e => void settingsStorage.set(s => ({ ...s, clefFlashEnabled: e.target.checked }))}
+          />
+          <span>{t('clefFlash.enable')}</span>
+        </label>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="secondary"
+            className="px-2.5 py-1 text-xs"
+            onClick={() => applyPreset(OLLAMA_SYSTEMONE_URL, OLLAMA_CLEF_DEFAULT_MODEL)}>
+            Ollama (clef-flash)
+          </Button>
+          <Button
+            variant="secondary"
+            className="px-2.5 py-1 text-xs"
+            onClick={() => applyPreset(OPENROUTER_SYSTEMONE_URL, OPENROUTER_JEV_DEFAULT_MODEL)}>
+            OpenRouter (Jev)
+          </Button>
+        </div>
+      </div>
       <div className="flex flex-wrap items-center gap-3">
         <label className="flex items-center gap-2 text-sm">
           <span className="text-nb-muted">{t('models.baseUrl')}</span>
@@ -934,7 +974,7 @@ function ClefFlashCard() {
             aria-label={t('models.baseUrl')}
             value={settings.clefFlashUrl}
             onChange={e => void settingsStorage.set(s => ({ ...s, clefFlashUrl: e.target.value }))}
-            className="w-56"
+            className="w-64"
           />
         </label>
         <label className="flex items-center gap-2 text-sm">
@@ -943,7 +983,26 @@ function ClefFlashCard() {
             aria-label={t('models.model')}
             value={settings.clefFlashModel}
             onChange={e => void settingsStorage.set(s => ({ ...s, clefFlashModel: e.target.value }))}
-            className="w-52"
+            className="w-48"
+          />
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          <span className="text-nb-muted">{t('models.apiKeyOptional')}</span>
+          <Input
+            type="password"
+            aria-label={t('models.apiKeyOptional')}
+            value={explicitKey}
+            placeholder={openrouterFallbackKey ? 'Using OpenRouter provider key' : 'sk-or-...'}
+            onChange={e => {
+              const value = e.target.value;
+              void keysStorage.set(prev => {
+                const next = { ...prev };
+                if (value.trim()) next[CLEF_FLASH_KEY_ID] = value.trim();
+                else delete next[CLEF_FLASH_KEY_ID];
+                return next;
+              });
+            }}
+            className="w-48"
           />
         </label>
         <Button variant="secondary" disabled={testing} onClick={() => void runTest()}>

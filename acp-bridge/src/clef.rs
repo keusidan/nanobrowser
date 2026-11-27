@@ -7,6 +7,56 @@ use std::time::Instant;
 pub struct ClefConfig {
     pub ollama_url: String,
     pub default_model: String,
+    pub openrouter_url: String,
+    pub openrouter_api_key: Option<String>,
+}
+
+pub fn is_openrouter_jev_model(model: &str) -> bool {
+    let m = model.trim().to_ascii_lowercase();
+    (m.starts_with("typesafe/jev-") || m.starts_with("~typesafe/jev-") || m.starts_with("jev-"))
+        && !m.contains("jev-router")
+}
+
+pub fn is_systemone_model(model: &str) -> bool {
+    let m = model.trim().to_ascii_lowercase();
+    m.starts_with("clef-flash") || is_openrouter_jev_model(&m)
+}
+
+pub fn resolve_systemone_endpoint(base_or_url: &str) -> String {
+    let trimmed = base_or_url.trim().trim_end_matches('/');
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.ends_with("/v1/systemone") || lower.ends_with("/api/alpha/decisions") {
+        return trimmed.to_string();
+    }
+    if lower.contains("openrouter.ai") {
+        if lower.ends_with("/api/v1") {
+            return format!("{trimmed}/systemone");
+        }
+        if lower.ends_with("/api") {
+            return format!("{trimmed}/v1/systemone");
+        }
+        return format!("{trimmed}/api/v1/systemone");
+    }
+    format!("{trimmed}/v1/systemone")
+}
+
+fn resolve_target_for_model<'a>(
+    cfg: &'a ClefConfig,
+    model: &str,
+    request_api_key: Option<&'a str>,
+) -> Result<(String, Option<&'a str>), String> {
+    if is_openrouter_jev_model(model) {
+        let key = request_api_key
+            .filter(|k| !k.trim().is_empty())
+            .or(cfg.openrouter_api_key.as_deref().filter(|k| !k.trim().is_empty()))
+            .ok_or_else(|| {
+                "OpenRouter API key is required for Jev models. Set OPENROUTER_API_KEY or pass Authorization: Bearer <key>."
+                    .to_string()
+            })?;
+        Ok((resolve_systemone_endpoint(&cfg.openrouter_url), Some(key)))
+    } else {
+        Ok((resolve_systemone_endpoint(&cfg.ollama_url), None))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -47,6 +97,7 @@ pub async fn evaluate_gate(
     http: &Client,
     cfg: &ClefConfig,
     req: &ClefGateRequest,
+    request_api_key: Option<&str>,
 ) -> Result<ClefGateResponse, String> {
     let model = req.model.as_deref().unwrap_or(&cfg.default_model);
     let args_str = serde_json::to_string(&req.args).unwrap_or_else(|_| "{}".to_string());
@@ -81,8 +132,9 @@ pub async fn evaluate_gate(
         }
     });
 
+    let (endpoint, api_key) = resolve_target_for_model(cfg, model, request_api_key)?;
     let started = Instant::now();
-    let res = call_systemone(http, &cfg.ollama_url, &payload).await?;
+    let res = call_systemone(http, &endpoint, api_key, &payload).await?;
     let latency_ms = started.elapsed().as_millis();
 
     let safe_prob = res
@@ -111,7 +163,9 @@ pub async fn run_clef_agent_turn(
     current_url: &str,
     snapshot_text: Option<&str>,
     available_tools: &[String],
+    request_api_key: Option<&str>,
 ) -> Result<ClefActionDecision, String> {
+    let (endpoint, api_key) = resolve_target_for_model(cfg, model, request_api_key)?;
     if available_tools.iter().any(|t| t == "report_status") {
         let probe = json!({
             "model": model,
@@ -124,7 +178,7 @@ pub async fn run_clef_agent_turn(
                 }
             }
         });
-        let _ = call_systemone(http, &cfg.ollama_url, &probe).await?;
+        let _ = call_systemone(http, &endpoint, api_key, &probe).await?;
         return Ok(ClefActionDecision::ToolCall {
             name: "report_status".to_string(),
             arguments: json!({ "status": "ok" }),
@@ -216,7 +270,7 @@ pub async fn run_clef_agent_turn(
         }
     });
 
-    let res = call_systemone(http, &cfg.ollama_url, &payload).await?;
+    let res = call_systemone(http, &endpoint, api_key, &payload).await?;
     let chosen = res
         .pointer("/answers/target_ref/choice")
         .and_then(|v| v.as_str())
@@ -352,22 +406,33 @@ pub fn parse_snapshot_refs(snapshot: &str) -> Vec<ParsedRef> {
     out
 }
 
-async fn call_systemone(http: &Client, ollama_url: &str, payload: &Value) -> Result<Value, String> {
-    let base = ollama_url.trim_end_matches('/');
-    let resp = http
-        .post(format!("{base}/v1/systemone"))
-        .json(payload)
+async fn call_systemone(
+    http: &Client,
+    endpoint_url: &str,
+    api_key: Option<&str>,
+    payload: &Value,
+) -> Result<Value, String> {
+    let mut req = http.post(endpoint_url).json(payload);
+    if let Some(key) = api_key {
+        req = req.bearer_auth(key);
+    }
+    if endpoint_url.to_ascii_lowercase().contains("openrouter.ai") {
+        req = req
+            .header("HTTP-Referer", "https://nanobrowser.ai")
+            .header("X-Title", "Nanobrowser ACP");
+    }
+    let resp = req
         .send()
         .await
-        .map_err(|e| format!("failed to reach Ollama /v1/systemone: {e}"))?;
+        .map_err(|e| format!("failed to reach System One endpoint ({endpoint_url}): {e}"))?;
 
     let status = resp.status();
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
-        return Err(format!("Ollama /v1/systemone returned {status}: {body}"));
+        return Err(format!("System One endpoint ({endpoint_url}) returned {status}: {body}"));
     }
 
     resp.json::<Value>()
         .await
-        .map_err(|e| format!("invalid JSON from Ollama /v1/systemone: {e}"))
+        .map_err(|e| format!("invalid JSON from System One endpoint ({endpoint_url}): {e}"))
 }

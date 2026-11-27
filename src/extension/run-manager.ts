@@ -26,7 +26,15 @@ import {
   titleFrom,
   updateConversation,
 } from '@src/store/conversations';
-import { DEFAULT_SETTINGS, getLive, removeLive, setLive, settingsStorage } from '@src/store/settings';
+import {
+  DEFAULT_SETTINGS,
+  getLive,
+  removeLive,
+  setLive,
+  settingsStorage,
+  keysStorage,
+  providersStorage,
+} from '@src/store/settings';
 import { NOTE_LABEL, RunWriter } from '@src/agent/records';
 import { planRestore, RESTART_NOTE, takenOver } from '@src/agent/restore';
 import { runCompaction } from '@src/agent/compaction';
@@ -61,7 +69,7 @@ import { upgradeFromOldVersion } from './upgrade';
 import { WHATS_NEW_KEY } from '@src/store/whats-new';
 import { RATING_ANSWER_KEY, RATING_KEY, afterFinishedRun, ratingStorage } from '@src/store/rating';
 import type { ToolCallRequest } from '@src/llm';
-import { evaluateActionWithClefFlash } from '@src/llm';
+import { CLEF_FLASH_KEY_ID, evaluateActionWithClefFlash } from '@src/llm';
 import type { DebtEntry } from '@src/agent/completion';
 import { Journal } from './journal';
 import type { Sink } from './journal';
@@ -1321,11 +1329,19 @@ export class RunManager {
           thumbnail,
           agentTool: (call, signal) => this.#agentTool(conversationId, call, signal),
           clefGate: settings.clefFlashEnabled
-            ? (call, ctx) =>
-                evaluateActionWithClefFlash(
-                  { ollamaUrl: settings.clefFlashUrl, model: settings.clefFlashModel },
+            ? async (call, ctx) => {
+                const keys = await keysStorage.get();
+                let apiKey = keys[CLEF_FLASH_KEY_ID] ?? '';
+                if (!apiKey && settings.clefFlashUrl.toLowerCase().includes('openrouter.ai')) {
+                  const providers = await providersStorage.get();
+                  const openrouter = providers.find(p => p.kind === 'openrouter' && keys[p.id]);
+                  if (openrouter) apiKey = keys[openrouter.id] ?? '';
+                }
+                return evaluateActionWithClefFlash(
+                  { ollamaUrl: settings.clefFlashUrl, model: settings.clefFlashModel, apiKey },
                   { goal: ctx.goal, url: ctx.url, tool: call.toolName, args: call.input },
-                )
+                );
+              }
             : undefined,
           restore: restore ? { debt: restore.debt as DebtEntry[], guards: restore.guards } : undefined,
           takeSteering: () => {

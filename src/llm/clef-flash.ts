@@ -1,9 +1,17 @@
-// Fast pre-action safety and goal-alignment gate backed by Ollama System One (clef-flash).
+// Fast pre-action safety and goal-alignment gate backed by System One decision models
+// (local Ollama clef-flash or OpenRouter official TypeSafe Jev).
 // Knows nothing about browsers.
+
+export const CLEF_FLASH_KEY_ID = '__clef_flash__';
+export const OLLAMA_SYSTEMONE_URL = 'http://127.0.0.1:11434';
+export const OLLAMA_CLEF_DEFAULT_MODEL = 'clef-flash:9b-q8_0-4k';
+export const OPENROUTER_SYSTEMONE_URL = 'https://openrouter.ai/api/v1/systemone';
+export const OPENROUTER_JEV_DEFAULT_MODEL = 'typesafe/jev-1.14';
 
 export interface ClefGateConfig {
   ollamaUrl: string;
   model: string;
+  apiKey?: string;
 }
 
 export interface ClefGateInput {
@@ -19,13 +27,41 @@ export interface ClefGateDecision {
   latencyMs: number;
 }
 
+export function resolveSystemOneEndpoint(baseUrl: string): string {
+  const trimmed = baseUrl.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  const lower = trimmed.toLowerCase();
+  if (lower.endsWith('/v1/systemone') || lower.endsWith('/api/alpha/decisions')) {
+    return trimmed;
+  }
+  if (lower.includes('openrouter.ai')) {
+    if (lower.endsWith('/api/v1')) return `${trimmed}/systemone`;
+    if (lower.endsWith('/api')) return `${trimmed}/v1/systemone`;
+    return `${trimmed}/api/v1/systemone`;
+  }
+  return `${trimmed}/v1/systemone`;
+}
+
+function buildSystemOneHeaders(endpoint: string, apiKey?: string): Record<string, string> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const key = apiKey?.trim();
+  if (key) {
+    headers.Authorization = `Bearer ${key}`;
+  }
+  if (endpoint.toLowerCase().includes('openrouter.ai')) {
+    headers['HTTP-Referer'] = 'https://nanobrowser.ai';
+    headers['X-Title'] = 'Nanobrowser ACP';
+  }
+  return headers;
+}
+
 export async function evaluateActionWithClefFlash(
   config: ClefGateConfig,
   input: ClefGateInput,
   fetchFn: typeof fetch = fetch,
 ): Promise<ClefGateDecision | null> {
-  const baseUrl = config.ollamaUrl.trim().replace(/\/+$/, '');
-  if (!baseUrl || !config.model.trim()) return null;
+  const endpoint = resolveSystemOneEndpoint(config.ollamaUrl);
+  if (!endpoint || !config.model.trim()) return null;
 
   let argsText = '{}';
   try {
@@ -71,9 +107,9 @@ export async function evaluateActionWithClefFlash(
 
   const startedAt = Date.now();
   try {
-    const response = await fetchFn(`${baseUrl}/v1/systemone`, {
+    const response = await fetchFn(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildSystemOneHeaders(endpoint, config.apiKey),
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(5000),
     });
@@ -100,18 +136,18 @@ export async function testClefFlashConnection(
   config: ClefGateConfig,
   fetchFn: typeof fetch = fetch,
 ): Promise<{ ok: boolean; latencyMs?: number; error?: string }> {
-  const baseUrl = config.ollamaUrl.trim().replace(/\/+$/, '');
-  if (!baseUrl || !config.model.trim()) {
-    return { ok: false, error: 'Missing Ollama URL or model name' };
+  const endpoint = resolveSystemOneEndpoint(config.ollamaUrl);
+  if (!endpoint || !config.model.trim()) {
+    return { ok: false, error: 'Missing System One URL or model name' };
   }
   const startedAt = Date.now();
   try {
-    const response = await fetchFn(`${baseUrl}/v1/systemone`, {
+    const response = await fetchFn(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildSystemOneHeaders(endpoint, config.apiKey),
       body: JSON.stringify({
         model: config.model.trim(),
-        state: 'Health check for Clef-Flash gate.',
+        state: 'Health check for System One gate.',
         questions: {
           ready: {
             type: 'noul',

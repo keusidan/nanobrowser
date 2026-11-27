@@ -1,5 +1,5 @@
 use crate::acp::{AcpClient, AcpImage};
-use crate::clef::{run_clef_agent_turn, ClefActionDecision, ClefConfig};
+use crate::clef::{is_openrouter_jev_model, is_systemone_model, run_clef_agent_turn, ClefActionDecision, ClefConfig};
 use axum::body::Body;
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -49,12 +49,19 @@ pub async fn list_models_handler(state: Arc<AppState>) -> Response {
     if !ids.iter().any(|m| m == &state.clef.default_model) {
         ids.push(state.clef.default_model.clone());
     }
+    for jev_model in ["typesafe/jev-1.14", "~typesafe/jev-latest"] {
+        if !ids.iter().any(|m| m == jev_model) {
+            ids.push(jev_model.to_string());
+        }
+    }
 
     let data: Vec<ModelItem> = ids
         .into_iter()
         .map(|id| ModelItem {
             owned_by: if id.starts_with("clef-flash") {
                 "ollama-systemone"
+            } else if is_openrouter_jev_model(&id) {
+                "openrouter-systemone"
             } else {
                 "antigravity-acp"
             },
@@ -76,12 +83,13 @@ pub async fn list_models_handler(state: Arc<AppState>) -> Response {
 pub async fn chat_completions_handler(
     state: Arc<AppState>,
     req: ChatCompletionRequest,
+    auth_token: Option<String>,
 ) -> Response {
     let stream = req.stream.unwrap_or(false);
     let completion_id = format!("chatcmpl-{}", Uuid::new_v4());
     let tool_names = extract_tool_names(req.tools.as_deref().unwrap_or(&[]));
 
-    if req.model.starts_with("clef-flash") {
+    if is_systemone_model(&req.model) {
         let (goal, url, snapshot) = extract_clef_context(&req.messages);
         match run_clef_agent_turn(
             &state.http,
@@ -91,6 +99,7 @@ pub async fn chat_completions_handler(
             &url,
             snapshot.as_deref(),
             &tool_names,
+            auth_token.as_deref(),
         )
         .await
         {

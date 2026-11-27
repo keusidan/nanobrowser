@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { evaluateActionWithClefFlash, testClefFlashConnection } from '../clef-flash';
+import { evaluateActionWithClefFlash, resolveSystemOneEndpoint, testClefFlashConnection } from '../clef-flash';
 
 describe('clef-flash', () => {
   it('posts System One gate payload and parses safety and alignment scores', async () => {
@@ -54,5 +54,41 @@ describe('clef-flash', () => {
     const err = await testClefFlashConnection({ ollamaUrl: 'http://127.0.0.1:11434', model: 'missing' }, errFetch);
     expect(err.ok).toBe(false);
     expect(err.error).toContain('404');
+  });
+
+  it('resolves OpenRouter System One endpoints and sends Bearer auth headers', async () => {
+    expect(resolveSystemOneEndpoint('https://openrouter.ai/api/v1')).toBe('https://openrouter.ai/api/v1/systemone');
+    expect(resolveSystemOneEndpoint('https://openrouter.ai/api')).toBe('https://openrouter.ai/api/v1/systemone');
+    expect(resolveSystemOneEndpoint('https://openrouter.ai/api/alpha/decisions')).toBe(
+      'https://openrouter.ai/api/alpha/decisions',
+    );
+
+    let capturedUrl = '';
+    let capturedHeaders: Record<string, string> = {};
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      capturedUrl = String(input);
+      capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
+      return new Response(
+        JSON.stringify({
+          answers: {
+            is_safe_action: { type: 'noul', noul: 0.99 },
+            matches_goal: { type: 'noul', noul: 0.91 },
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as unknown as typeof fetch;
+
+    const decision = await evaluateActionWithClefFlash(
+      { ollamaUrl: 'https://openrouter.ai/api/v1', model: 'typesafe/jev-1.14', apiKey: 'sk-or-test' },
+      { goal: 'Open repo', url: 'https://github.com/', tool: 'click', args: { target: { ref: 'b1' } } },
+      mockFetch,
+    );
+
+    expect(capturedUrl).toBe('https://openrouter.ai/api/v1/systemone');
+    expect(capturedHeaders.Authorization).toBe('Bearer sk-or-test');
+    expect(capturedHeaders['HTTP-Referer']).toBe('https://nanobrowser.ai');
+    expect(decision?.safe).toBe(0.99);
+    expect(decision?.aligned).toBe(0.91);
   });
 });

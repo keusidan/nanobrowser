@@ -5,7 +5,7 @@ mod openai;
 use acp::AcpClient;
 use axum::body::Body;
 use axum::extract::State;
-use axum::http::{header, HeaderValue, Method, Request, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -67,18 +67,34 @@ async fn models_route(State(state): State<Arc<AppState>>) -> Response {
     list_models_handler(state).await
 }
 
+fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim();
+    let token = raw
+        .strip_prefix("Bearer ")
+        .or_else(|| raw.strip_prefix("bearer "))?
+        .trim();
+    if token.is_empty() || matches!(token, "acp" | "ollama" | "lmstudio" | "none") {
+        return None;
+    }
+    Some(token.to_string())
+}
+
 async fn chat_route(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(req): Json<ChatCompletionRequest>,
 ) -> Response {
-    chat_completions_handler(state, req).await
+    let token = extract_bearer_token(&headers);
+    chat_completions_handler(state, req, token).await
 }
 
 async fn clef_gate_route(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(req): Json<ClefGateRequest>,
 ) -> Response {
-    match evaluate_gate(&state.http, &state.clef, &req).await {
+    let token = extract_bearer_token(&headers);
+    match evaluate_gate(&state.http, &state.clef, &req, token.as_deref()).await {
         Ok(res) => (StatusCode::OK, Json(res)).into_response(),
         Err(err) => (
             StatusCode::BAD_GATEWAY,
@@ -98,12 +114,20 @@ async fn main() {
         .unwrap_or_else(|| "/tmp".to_string());
     let ollama_url = env::var("OLLAMA_URL").unwrap_or_else(|_| "http://127.0.0.1:11434".to_string());
     let clef_model = env::var("CLEF_MODEL").unwrap_or_else(|_| "clef-flash:9b-q8_0-4k".to_string());
+    let openrouter_url = env::var("OPENROUTER_SYSTEMONE_URL")
+        .unwrap_or_else(|_| "https://openrouter.ai/api/v1/systemone".to_string());
+    let openrouter_api_key = env::var("OPENROUTER_API_KEY")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
 
     let state = Arc::new(AppState {
         acp: AcpClient::new(agy_bin, cwd),
         clef: ClefConfig {
             ollama_url,
             default_model: clef_model,
+            openrouter_url,
+            openrouter_api_key,
         },
         http: reqwest::Client::new(),
     });
@@ -125,7 +149,7 @@ async fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::clef::{derive_input_text, parse_snapshot_refs};
+    use super::clef::{derive_input_text, is_openrouter_jev_model, is_systemone_model, parse_snapshot_refs, resolve_systemone_endpoint};
     use super::openai::{extract_clef_context, parse_tool_or_content, ParsedModelReply};
     use serde_json::json;
 
@@ -193,5 +217,33 @@ mod tests {
         let refs = parse_snapshot_refs(snap);
         assert_eq!(refs.len(), 1);
         assert_eq!(refs[0].ref_id, "b1");
+    }
+
+    #[test]
+    fn recognizes_openrouter_jev_models_and_endpoints() {
+        assert!(is_openrouter_jev_model("typesafe/jev-1.14"));
+        assert!(is_openrouter_jev_model("~typesafe/jev-latest"));
+        assert!(is_openrouter_jev_model("jev-1.13.0"));
+        assert!(!is_openrouter_jev_model("typesafe/jev-router"));
+        assert!(is_systemone_model("clef-flash:9b-q8_0-4k"));
+        assert!(is_systemone_model("typesafe/jev-1.14"));
+        assert!(!is_systemone_model("typesafe/jev-router"));
+
+        assert_eq!(
+            resolve_systemone_endpoint("http://127.0.0.1:11434/"),
+            "http://127.0.0.1:11434/v1/systemone"
+        );
+        assert_eq!(
+            resolve_systemone_endpoint("https://openrouter.ai/api/v1"),
+            "https://openrouter.ai/api/v1/systemone"
+        );
+        assert_eq!(
+            resolve_systemone_endpoint("https://openrouter.ai/api"),
+            "https://openrouter.ai/api/v1/systemone"
+        );
+        assert_eq!(
+            resolve_systemone_endpoint("https://openrouter.ai/api/alpha/decisions"),
+            "https://openrouter.ai/api/alpha/decisions"
+        );
     }
 }

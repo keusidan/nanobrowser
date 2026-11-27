@@ -192,9 +192,11 @@ const MATRIX: Array<[ProviderKind, string, string | null, ReasoningSupport | und
   ['ollama', 'deepseek-coder:6.7b', null, undefined, UNKNOWN],
   ['openai-compatible', 'qwen3.8-plus', null, undefined, UNKNOWN, LOCAL_URL],
   ['openai-compatible', 'gemini-9', null, undefined, UNKNOWN, LOCAL_URL],
-  // Local ACP bridge
+  // Local ACP bridge & OpenRouter Jev
   ['acp', 'clef-flash:9b-q8_0-4k', 'acp-clef-flash', 'none', NOTHING],
+  ['acp', 'typesafe/jev-1.14', 'acp-jev', 'none', NOTHING],
   ['acp', 'gemini-4-neon-high', 'acp-default', 'none', NOTHING],
+  ['openrouter', 'typesafe/jev-router', 'openrouter-jev-router', 'optional', ALL],
 ];
 
 describe('the catalogue', () => {
