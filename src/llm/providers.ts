@@ -6,9 +6,19 @@ import { createAnthropic } from '@ai-sdk/anthropic';
 import { createGoogle } from '@ai-sdk/google';
 import { createOpenAI } from '@ai-sdk/openai';
 import type { LanguageModel } from 'ai';
+import { createJevModel } from './jev-model';
 
 export type ProviderKind =
-  'anthropic' | 'openai' | 'gemini' | 'openai-compatible' | 'ollama' | 'lmstudio' | 'acp' | 'openrouter' | 'bedrock';
+  | 'anthropic'
+  | 'openai'
+  | 'gemini'
+  | 'openai-compatible'
+  | 'ollama'
+  | 'lmstudio'
+  | 'acp'
+  | 'openrouter'
+  | 'jev'
+  | 'bedrock';
 
 /** Everything needed to call one model. The key is passed in; src/llm never reads storage. */
 export interface ModelSpec {
@@ -41,6 +51,7 @@ export const DEFAULT_BASE_URLS: Partial<Record<ProviderKind, string>> = {
   lmstudio: 'http://localhost:1234/v1',
   acp: 'http://127.0.0.1:11435/v1',
   openrouter: 'https://openrouter.ai/api/v1',
+  jev: 'https://openrouter.ai/api/v1/systemone',
 };
 
 /**
@@ -187,6 +198,9 @@ export function createModel(spec: ModelSpec, options: CreateModelOptions = {}): 
         model: openai.responses(modelName),
         providerOptions: { openai: { strictJsonSchema: false, store: false } },
       };
+    }
+    case 'jev': {
+      return createJevModel(spec, options);
     }
     case 'bedrock': {
       const problem = bedrockProblem(spec.baseUrl, apiKey);

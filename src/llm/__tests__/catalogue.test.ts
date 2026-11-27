@@ -197,6 +197,7 @@ const MATRIX: Array<[ProviderKind, string, string | null, ReasoningSupport | und
   ['acp', 'typesafe/jev-1.14', 'acp-jev', 'none', NOTHING],
   ['acp', 'gemini-4-neon-high', 'acp-default', 'none', NOTHING],
   ['openrouter', 'typesafe/jev-router', 'openrouter-jev-router', 'optional', ALL],
+  ['jev', 'typesafe/jev-1.14', 'jev-default', 'none', NOTHING],
 ];
 
 describe('the catalogue', () => {

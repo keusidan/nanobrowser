@@ -330,6 +330,14 @@ export async function listModels(
   };
   let entries: Array<[string, ListEntry]>;
   switch (spec.kind) {
+    case 'jev': {
+      const base = (spec.baseUrl || DEFAULT_BASE_URLS.jev || '').toLowerCase();
+      const ids = base.includes('api.typesafe.ai')
+        ? ['jev-latest', 'jev-1.14', 'jev-1.13.0']
+        : ['typesafe/jev-1.14', '~typesafe/jev-latest', 'typesafe/jev-1.13'];
+      entries = ids.map(id => [id, { id }]);
+      break;
+    }
     case 'anthropic': {
       const body = await get(`${spec.baseUrl || 'https://api.anthropic.com/v1'}/models?limit=100`, {
         'x-api-key': spec.apiKey ?? '',

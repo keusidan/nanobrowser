@@ -47,6 +47,12 @@ export const KINDS: Array<{ kind: ProviderKind; label: string; needsKey: boolean
   { kind: 'openai', label: 'OpenAI', needsKey: true },
   { kind: 'gemini', label: 'Google Gemini', needsKey: true },
   { kind: 'openrouter', label: 'OpenRouter', needsKey: true },
+  {
+    kind: 'jev',
+    label: 'Jev (OpenRouter / TypeSafe)',
+    needsKey: true,
+    baseUrl: 'https://openrouter.ai/api/v1/systemone',
+  },
   { kind: 'bedrock', label: 'AWS Bedrock', needsKey: true, baseUrl: 'us-east-1' },
   { kind: 'ollama', label: 'Ollama', needsKey: false, baseUrl: 'http://localhost:11434' },
   { kind: 'lmstudio', label: 'LM Studio', needsKey: false, baseUrl: 'http://localhost:1234' },
@@ -542,7 +548,7 @@ function ProviderItem({ provider }: { provider: ProviderConfig }) {
             ) : null}
           </Line>
         ) : null}
-        {local || provider.kind === 'bedrock' ? (
+        {local || provider.kind === 'bedrock' || provider.kind === 'jev' ? (
           <Line label={provider.kind === 'bedrock' ? t('models.region') : t('models.baseUrl')}>
             <Input
               aria-label={provider.kind === 'bedrock' ? t('models.region') : t('models.baseUrl')}

@@ -2,6 +2,7 @@
 // Knows nothing about browsers.
 export * from './providers';
 export * from './clef-flash';
+export * from './jev-model';
 export * from './errors';
 export * from './overflow';
 export * from './stream';

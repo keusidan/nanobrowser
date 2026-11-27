@@ -111,6 +111,8 @@ export const rows: CatalogueRow[] = [
   { id: 'acp-default', match: /.+/, family: true, kinds: ['acp'], ...cloud(200_000), reasoning: 'none', checked: '2026-11-28', source: 'Local Antigravity ACP bridge' },
   // OpenRouter official Jev Router
   { id: 'openrouter-jev-router', match: /^jev-router$/i, kinds: ['openrouter'], ...cloud(1_000_000), reasoning: 'optional', checked: '2026-11-28', source: 'https://openrouter.ai/typesafe/jev-router' },
+  // Direct Jev (OpenRouter / TypeSafe System One)
+  { id: 'jev-default', match: /.+/, family: true, kinds: ['jev'], ...cloud(262_144), reasoning: 'none', checked: '2026-11-28', source: 'https://openrouter.ai/docs/guides/community/jev' },
   // Anthropic: https://platform.claude.com/docs/en/models/overview, api.anthropic.com/v1/models, and @ai-sdk/anthropic 4.0.71
   { id: 'claude-fable', match: /^claude-fable-/, ...cloud(1_000_000), reasoning: 'always', checked: D, source: 'https://platform.claude.com/docs/en/models/overview' },
   { id: 'claude-opus-4-legacy', match: /^claude-opus-4(?:[-.]1|-0)?(?:-\d{8})?$/, ...cloud(200_000), reasoning: 'optional', checked: D, source: '@ai-sdk/anthropic@4.0.71 getModelCapabilities (Opus 4 and 4.1)' },
