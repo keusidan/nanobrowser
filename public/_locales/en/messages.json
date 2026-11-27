@@ -1,12 +1,12 @@
 {
   "extName": {
-    "message": "Nanobrowser"
+    "message": "Nanobrowser ACP"
   },
   "extDescription": {
     "message": "An AI agent that works in your browser, in a side panel beside the page"
   },
   "actionTitle": {
-    "message": "Open Nanobrowser"
+    "message": "Open Nanobrowser ACP"
   },
   "commandOpenPanel": {
     "message": "Open the Nanobrowser panel"

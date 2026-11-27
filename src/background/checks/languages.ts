@@ -59,7 +59,7 @@ defineCheck({
         answerLanguage: system.includes('Answer in Simplified Chinese'),
         promptStaysEnglish: system.includes('## Untrusted content'),
         chromeStrings:
-          chrome.i18n.getMessage('extName') === 'Nanobrowser' && !!chrome.i18n.getMessage('menuAskAboutSelection'),
+          chrome.i18n.getMessage('extName') === 'Nanobrowser ACP' && !!chrome.i18n.getMessage('menuAskAboutSelection'),
         image,
       };
       if (Object.values(report).includes(false)) {

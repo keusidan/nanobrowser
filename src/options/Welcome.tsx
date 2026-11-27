@@ -190,7 +190,7 @@ function ModelStep() {
   );
 }
 
-const LOCAL: ProviderKind[] = ['ollama', 'lmstudio'];
+const LOCAL: ProviderKind[] = ['ollama', 'lmstudio', 'acp'];
 // The cloud providers in the welcome page's order, OpenAI first.
 const CLOUD: ProviderKind[] = ['openai', 'anthropic', 'gemini', 'openrouter'];
 

@@ -1,12 +1,12 @@
 {
   "extName": {
-    "message": "Nanobrowser"
+    "message": "Nanobrowser ACP"
   },
   "extDescription": {
     "message": "在你的浏览器中工作的 AI 智能体，位于页面旁的侧边栏中"
   },
   "actionTitle": {
-    "message": "打开 Nanobrowser"
+    "message": "打开 Nanobrowser ACP"
   },
   "commandOpenPanel": {
     "message": "打开 Nanobrowser 侧边栏"
