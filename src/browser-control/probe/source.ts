@@ -781,7 +781,27 @@ export function probeMain(): void {
      */
     contextOf(container: Element, target: Element) {
       let inside = false;
-      for (let n: Node | null = target; n; n = composedParent(n)) if (n === container) inside = true;
+      const ancestorIds: string[] = [];
+      for (let n: Node | null = target; n; n = composedParent(n)) {
+        if (n === container) {
+          inside = true;
+          break;
+        }
+        if (n instanceof Element && n.id) ancestorIds.push(n.id);
+      }
+      // Portaled menus/overlays (e.g. SoundCloud, Radix, MUI) sit under <body> in the DOM while linked to the row
+      // in the AX tree via aria-owns / aria-controls. Treat them as still belonging to the row if owned/controlled.
+      if (!inside && ancestorIds.length > 0) {
+        const idSet = new Set(ancestorIds);
+        const owners = container.querySelectorAll('[aria-owns], [aria-controls]');
+        for (const el of owners) {
+          const refs = `${el.getAttribute('aria-owns') ?? ''} ${el.getAttribute('aria-controls') ?? ''}`.split(/\s+/);
+          if (refs.some(id => id && idSet.has(id))) {
+            inside = true;
+            break;
+          }
+        }
+      }
       return { inside, text: api.textDigest(container, 2000), shown: shownText(container, 80) };
     },
 

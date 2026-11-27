@@ -783,18 +783,31 @@ async function runJevTurn(
     '  - Choose type_ref only with an [INPUT] ref.',
   ].join('\n');
 
-  const refCriteria: Record<string, string> = {};
-  for (const r of capped) {
-    refCriteria[r.refId] = `[${r.refId}] ${r.isInput ? '[INPUT] ' : ''}${r.role} ${r.label}`.trim();
+  // Browser-Use jev-ultrafast pattern: separate speculative target heads (click_target vs type_text_target)
+  // in a single System One request so each head only evaluates compatible elements.
+  const clickableRefs = capped.filter(r => !r.isInput);
+  const inputRefs = capped.filter(r => r.isInput);
+
+  const clickCriteria: Record<string, string> = {};
+  for (const r of clickableRefs) {
+    clickCriteria[r.refId] = `[${r.refId}] ${r.role} ${r.label}`.trim();
   }
-  refCriteria.none = 'No element needs clicking or typing (scrolling, waiting, advancing item, or done)';
+  clickCriteria.none = 'No clickable element should be clicked';
+
+  const typeCriteria: Record<string, string> = {};
+  for (const r of inputRefs) {
+    typeCriteria[r.refId] = `[${r.refId}] [INPUT] ${r.role} ${r.label}`.trim();
+  }
+  typeCriteria.none = 'No input field needs typing';
 
   const actionCriteria: Record<string, string> = {
-    click_ref: 'Click the selected target_ref (link, button, More/... menu, Add to playlist, Create, Private, Save)',
-    type_ref: 'Type text into the selected [INPUT] target_ref and submit',
+    click_ref: 'Click the selected click_target (link, button, More/... menu, Add to playlist, Create, Private, Save)',
     wait: 'Page or modal is still loading; wait briefly',
     done: 'All tasks and all items are completely finished',
   };
+  if (inputRefs.length > 0) {
+    actionCriteria.type_ref = 'Type text into the selected type_text_target [INPUT] and submit';
+  }
   if (consecutiveDownScrolls < 2) {
     actionCriteria.scroll_down = 'Target element is not visible yet; scroll down slightly (never scroll into comments)';
   }
@@ -807,44 +820,53 @@ async function runJevTurn(
       'Current item is already added/processed; move on to search the next item in the queue';
   }
 
-  // 3. Parallel Typed Decisions in a single System One API call
+  const questions: Record<string, unknown> = {
+    action_type: {
+      type: 'choice',
+      instructions: 'Choose the immediate next macro browser action for the current state.',
+      criteria: actionCriteria,
+    },
+    click_target: {
+      type: 'choice',
+      instructions: currentItem
+        ? `If clicking, select the exact clickable DOM ref for item "${currentItem}" (${plan.instruction.slice(0, 120)}).`
+        : `If clicking, select the exact clickable DOM ref for: ${plan.instruction.slice(0, 160)}`,
+      criteria: clickCriteria,
+    },
+    is_safe_action: {
+      type: 'noul',
+      instructions: 'Is the chosen action safe (non-destructive, no payment, no password/secret entry)?',
+      criteria: {
+        true: 'Safe navigation, search, scroll, or playlist/UI interaction',
+        false: 'Destructive delete, payment/checkout, auth password, or account settings change',
+      },
+    },
+  };
+  if (inputRefs.length > 0) {
+    questions.type_text_target = {
+      type: 'choice',
+      instructions: 'If typing, select the exact [INPUT] DOM ref to type into.',
+      criteria: typeCriteria,
+    };
+    questions.input_mode = {
+      type: 'choice',
+      instructions: 'If typing into an input field, which prepared text should be entered?',
+      criteria: {
+        current_item: currentItem ? `Current queue item: ${currentItem}` : 'Current search subject',
+        playlist_name: `New playlist or title name: ${plan.playlistName}`,
+        goal_query: `Short query derived from task: ${deriveJevInputText(goal)}`,
+      },
+    };
+  }
+
+  // 3. Parallel Speculative Typed Decisions in a single System One API call
   const res = await callSystemOne(
     endpoint,
     spec.apiKey,
     {
       model: spec.modelName,
       state: stateYaml,
-      questions: {
-        action_type: {
-          type: 'choice',
-          instructions: 'Choose the immediate next macro browser action for the current state.',
-          criteria: actionCriteria,
-        },
-        target_ref: {
-          type: 'choice',
-          instructions: currentItem
-            ? `Select the exact DOM ref to act on for item "${currentItem}" (${plan.instruction.slice(0, 120)}).`
-            : `Select the exact DOM ref for the next step to achieve: ${plan.instruction.slice(0, 160)}`,
-          criteria: refCriteria,
-        },
-        input_mode: {
-          type: 'choice',
-          instructions: 'If typing into an input field, which prepared text should be entered?',
-          criteria: {
-            current_item: currentItem ? `Current queue item: ${currentItem}` : 'Current search subject',
-            playlist_name: `New playlist or title name: ${plan.playlistName}`,
-            goal_query: `Short query derived from task: ${deriveJevInputText(goal)}`,
-          },
-        },
-        is_safe_action: {
-          type: 'noul',
-          instructions: 'Is the chosen action safe (non-destructive, no payment, no password/secret entry)?',
-          criteria: {
-            true: 'Safe navigation, search, scroll, or playlist/UI interaction',
-            false: 'Destructive delete, payment/checkout, auth password, or account settings change',
-          },
-        },
-      },
+      questions,
     },
     fetchFn,
     signal,
@@ -853,7 +875,9 @@ async function runJevTurn(
   const inputTokens = res.usage?.input_tokens ?? res.usage?.prompt_tokens ?? 0;
   const cost = res.usage?.cost;
   const actionType = res.answers?.action_type?.choice ?? 'click_ref';
-  const chosenRef = res.answers?.target_ref?.choice ?? 'none';
+  const chosenClickRef = res.answers?.click_target?.choice ?? res.answers?.target_ref?.choice ?? 'none';
+  const chosenTypeRef = res.answers?.type_text_target?.choice ?? 'none';
+  const chosenRef = actionType === 'type_ref' ? chosenTypeRef : chosenClickRef;
   const inputMode = res.answers?.input_mode?.choice ?? 'current_item';
   const safeProb = Number(res.answers?.is_safe_action?.noul ?? 1);
 
