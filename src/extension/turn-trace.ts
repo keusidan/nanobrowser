@@ -1,12 +1,14 @@
 // Per-turn execution log and active-tab screenshot recorder.
-// Saves turn-<NNN>.json and turn-<NNN>.png under Downloads/nanobrowser-logs/<runId>/ when the `downloads`
-// permission is enabled, and always keeps a rolling log in chrome.storage.local (`nb.turnLogs`) + console.info.
+// Saves silently in the background (no chrome.downloads UI/animations) to:
+//   1. Local trace receiver (http://127.0.0.1:11436/trace -> ~/.local/state/nanobrowser/traces/<runId>/turn-<NNN>.{json,png})
+//   2. Extension-private OPFS (navigator.storage.getDirectory() -> traces/<runId>/turn-<NNN>.{json,png})
+//   3. Rolling summary in chrome.storage.local (`nb.turnLogs`) + Service Worker console.info.
 import type { LayerPort } from '@src/agent/ports';
 import type { TurnTraceInfo } from '@src/agent/loop';
-import { canSaveFiles, saveDataUrl, saveText } from './downloads';
 
 const STORAGE_KEY = 'nb.turnLogs';
 const MAX_STORED_TURNS = 50;
+const LOCAL_TRACE_ENDPOINT = 'http://127.0.0.1:11436/trace';
 
 export interface StoredTurnLog {
   timestamp: string;
@@ -57,7 +59,6 @@ async function captureActiveTabPng(
     // ignore tab lookup failure
   }
 
-  // Primary: capture via browser-control layer (CDP screenshot; works even when tab is unfocused)
   if (resolvedTabId !== null) {
     try {
       const res = await layer.call('screenshot', { tabId: resolvedTabId }, signal);
@@ -71,7 +72,6 @@ async function captureActiveTabPng(
     }
   }
 
-  // Fallback: chrome.tabs.captureVisibleTab
   try {
     if (typeof globalThis.chrome?.tabs?.captureVisibleTab === 'function') {
       const dataUrl = await chrome.tabs.captureVisibleTab({ format: 'png' });
@@ -81,6 +81,37 @@ async function captureActiveTabPng(
     // ignore
   }
   return url || title ? { dataUrl: '', url, title } : null;
+}
+
+async function saveToOpfs(runId: string, turnLabel: string, jsonText: string, dataUrl?: string): Promise<boolean> {
+  try {
+    const getDir = (
+      globalThis.navigator?.storage as { getDirectory?: () => Promise<FileSystemDirectoryHandle> } | undefined
+    )?.getDirectory;
+    if (typeof getDir !== 'function') return false;
+    const root = await getDir.call(globalThis.navigator.storage);
+    const tracesDir = await root.getDirectoryHandle('traces', { create: true });
+    const runDir = await tracesDir.getDirectoryHandle(sanitizeSegment(runId), { create: true });
+
+    const jsonHandle = await runDir.getFileHandle(`turn-${turnLabel}.json`, { create: true });
+    const jsonWritable = await jsonHandle.createWritable();
+    await jsonWritable.write(jsonText);
+    await jsonWritable.close();
+
+    if (dataUrl && dataUrl.includes(',')) {
+      const b64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      const pngHandle = await runDir.getFileHandle(`turn-${turnLabel}.png`, { create: true });
+      const pngWritable = await pngHandle.createWritable();
+      await pngWritable.write(bytes);
+      await pngWritable.close();
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function recordTurnTrace(params: {
@@ -106,7 +137,6 @@ export async function recordTurnTrace(params: {
   }));
 
   const turnLabel = String(info.turn).padStart(3, '0');
-  const folder = `nanobrowser-logs/${sanitizeSegment(runId)}`;
   let screenshotSaved = false;
   let logSaved = false;
 
@@ -127,30 +157,33 @@ export async function recordTurnTrace(params: {
     logSaved,
   };
 
-  if (await canSaveFiles()) {
-    if (captured?.dataUrl) {
-      try {
-        const res = await saveDataUrl({
-          filename: `${folder}/turn-${turnLabel}.png`,
-          dataUrl: captured.dataUrl,
-        });
-        screenshotSaved = res.state === 'complete';
-      } catch {
-        // ignore download error
-      }
+  // 1. Silent POST to local dedicated trace receiver (~/.local/state/nanobrowser/traces/<runId>/)
+  try {
+    const res = await fetch(LOCAL_TRACE_ENDPOINT, {
+      method: 'POST',
+      credentials: 'omit',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...entry,
+        ...(captured?.dataUrl ? { screenshotDataUrl: captured.dataUrl } : {}),
+      }),
+    });
+    if (res.ok) {
+      const data = (await res.json().catch(() => null)) as { screenshotSaved?: boolean } | null;
+      logSaved = true;
+      screenshotSaved = Boolean(data?.screenshotSaved);
+      entry.logSaved = logSaved;
+      entry.screenshotSaved = screenshotSaved;
     }
-    entry.screenshotSaved = screenshotSaved;
-    try {
-      const res = await saveText({
-        filename: `${folder}/turn-${turnLabel}.json`,
-        content: JSON.stringify(entry, null, 2),
-        mimeType: 'application/json',
-      });
-      logSaved = res.state === 'complete';
-    } catch {
-      // ignore download error
-    }
-    entry.logSaved = logSaved;
+  } catch {
+    // Local trace receiver is optional; OPFS & storage.local still record silently.
+  }
+
+  // 2. Always mirror silently into extension-private OPFS (zero browser download UI)
+  const opfsOk = await saveToOpfs(runId, turnLabel, JSON.stringify(entry, null, 2), captured?.dataUrl);
+  if (opfsOk) {
+    entry.logSaved = true;
+    if (captured?.dataUrl) entry.screenshotSaved = true;
   }
 
   console.info(
@@ -160,8 +193,8 @@ export async function recordTurnTrace(params: {
       model,
       url,
       tools: toolCalls.map(t => `${t.toolName}(${JSON.stringify(t.input).slice(0, 120)})`),
-      screenshotSaved,
-      logSaved,
+      screenshotSaved: entry.screenshotSaved,
+      logSaved: entry.logSaved,
     }),
   );
 

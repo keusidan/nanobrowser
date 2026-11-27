@@ -313,10 +313,12 @@ export function extractJevContext(prompt: PromptMessage[]): {
   url: string;
   snapshot: string | null;
   actions: ActionRecord[];
+  lastToolText: string;
 } {
   let goal = '';
   let url = '';
   let snapshot: string | null = null;
+  let lastToolText = '';
 
   for (const msg of prompt) {
     const text = flattenPromptContent(msg.content);
@@ -331,10 +333,15 @@ export function extractJevContext(prompt: PromptMessage[]): {
       if (parsed) url = parsed;
     }
     if (msg.role === 'tool') {
+      lastToolText = text.trim();
       const block = extractLatestPageContent(text);
       if (block && block.includes('[') && block.includes(']')) {
         snapshot = block;
-      } else if (text.includes('[') && text.includes(']')) {
+      } else if (
+        text.includes('[') &&
+        text.includes(']') &&
+        !/^error\s+(?:TARGET_CHANGED|REF_NOT_PRESENTED|NOT_VISIBLE|STALE_REF)/i.test(text.trim())
+      ) {
         snapshot = text;
       }
     } else if (msg.role === 'user') {
@@ -350,13 +357,17 @@ export function extractJevContext(prompt: PromptMessage[]): {
     url,
     snapshot,
     actions: extractActionHistory(prompt),
+    lastToolText,
   };
 }
 
 export function parseJevSnapshotRefs(snapshot: string): ParsedJevRef[] {
   const out: ParsedJevRef[] = [];
+  const isDiffBlock = /^changes since rev\b/im.test(snapshot);
   for (const raw of snapshot.split('\n')) {
     const trimmed = raw.trim();
+    // In Nanobrowser diff blocks (`changes since rev N`), lines starting with `-` are REMOVED refs.
+    if (isDiffBlock && /^-(?:\s|$)/.test(trimmed)) continue;
     const lower = trimmed.toLowerCase();
     if (
       lower.startsWith('active tab:') ||
@@ -659,7 +670,7 @@ async function runJevTurn(
     };
   }
 
-  const { goal, url, snapshot, actions } = extractJevContext(prompt);
+  const { goal, url, snapshot, actions, lastToolText } = extractJevContext(prompt);
   const plan = parseTaskPlan(goal);
   if (controller.goalKey !== goal) {
     controller.goalKey = goal;
@@ -697,6 +708,18 @@ async function runJevTurn(
     };
   }
 
+  // Auto-recover immediately when Nanobrowser tells us a ref went stale or changed row (e.g. SoundCloud dropdown overlay).
+  const lastActionForSnap = actions[actions.length - 1];
+  const needsFreshSnapshot =
+    lastActionForSnap?.name !== 'snapshot' &&
+    /(?:TARGET_CHANGED|REF_NOT_PRESENTED|Take a new snapshot)/i.test(lastToolText);
+  if (needsFreshSnapshot && toolNames.has('snapshot')) {
+    return {
+      toolCall: { name: 'snapshot', input: { mode: 'interactive', window: 'near' } },
+      inputTokens: 0,
+    };
+  }
+
   const refs = snapshot ? parseJevSnapshotRefs(snapshot) : [];
   if (refs.length === 0 && toolNames.has('snapshot')) {
     return {
@@ -715,7 +738,12 @@ async function runJevTurn(
   // 2. Structured YAML Situation Report (DOOM-JEV pattern)
   const currentItem = plan.items[controller.itemIndex];
   const capped = selectPriorityRefs(refs, currentItem, 40);
-  const consecutiveDownScrolls = Math.max(countTrailingDownScrolls(actions), controller.scrollDownOnUrl);
+  const pageNotScrollable = /offset 0 → 0 px · (?:end|top) reached/i.test(lastToolText);
+  const consecutiveDownScrolls = Math.max(
+    countTrailingDownScrolls(actions),
+    controller.scrollDownOnUrl,
+    pageNotScrollable ? 2 : 0,
+  );
   const refsBlock = capped
     .map(r => `  - [${r.refId}] ${r.isInput ? '[INPUT] ' : ''}${r.role} ${r.label}`.trimEnd())
     .join('\n');
@@ -739,6 +767,7 @@ async function runJevTurn(
     `playlist_name_candidate: ${plan.playlistName}`,
     `current_url: ${url.slice(0, 180)}`,
     `consecutive_scroll_down: ${consecutiveDownScrolls}`,
+    `last_tool_feedback: ${lastToolText ? lastToolText.split('\n')[0]!.slice(0, 140) : '(none)'}`,
     'recent_actions:',
     recentBlock,
     'visible_refs:',
@@ -769,7 +798,7 @@ async function runJevTurn(
   if (consecutiveDownScrolls < 2) {
     actionCriteria.scroll_down = 'Target element is not visible yet; scroll down slightly (never scroll into comments)';
   }
-  if (consecutiveDownScrolls >= 1 || actions.some(a => a.name === 'scroll')) {
+  if (!pageNotScrollable && (consecutiveDownScrolls >= 1 || actions.some(a => a.name === 'scroll'))) {
     actionCriteria.scroll_top =
       'Scroll back to the top of the page where the main player, track controls, and More (...) menu live';
   }

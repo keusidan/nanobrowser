@@ -259,4 +259,65 @@ describe('jev provider (DOOM-JEV style controller)', () => {
     expect(turn.toolCalls[0]?.toolName).toBe('scroll');
     expect(turn.toolCalls[0]?.input).toEqual({ to: 'top' });
   });
+
+  it('skips removed "-" ref lines in Nanobrowser diff blocks', () => {
+    const diff = [
+      'changes since rev 5',
+      '-           [el98] generic "Add to Next up Add to Playlist Go to station" (focused)',
+      '-             [el99] button "Add to Next up"',
+      '-             [el100] button "Add to Playlist"',
+      '~         [el48] button "More" (focused)',
+      '+         [el102] button "Create a playlist"',
+    ].join('\n');
+    const refs = parseJevSnapshotRefs(diff);
+    expect(refs.map(r => r.refId)).toEqual(['el48', 'el102']);
+  });
+
+  it('automatically requests a fresh snapshot after TARGET_CHANGED instead of retrying stale ref', async () => {
+    const mockFetch = vi.fn();
+    const chat = createModel(
+      { kind: 'jev', modelName: '~typesafe/jev-latest', apiKey: 'apikey_test' },
+      { fetch: mockFetch as unknown as typeof fetch },
+    );
+
+    const turn = await streamTurn({
+      chat,
+      system: '',
+      messages: [
+        {
+          role: 'user',
+          content:
+            'Add track to playlist on soundcloud\n<<<page-content 000000000000 site=soundcloud.com>>>\n+ [el100] button "Add to Playlist"\n<<<end-page-content 000000000000>>>\n<browser-state>\nactive tab: [1] «Track» «https://soundcloud.com/search?q=test» · rev 2\n</browser-state>',
+        },
+        {
+          role: 'assistant',
+          content: [{ type: 'tool-call', toolCallId: 'c1', toolName: 'click', input: { target: { ref: 'el100' } } }],
+        },
+        {
+          role: 'tool',
+          content: [
+            {
+              type: 'tool-result',
+              toolCallId: 'c1',
+              toolName: 'click',
+              output: {
+                type: 'text',
+                value:
+                  'error TARGET_CHANGED (nothing dispatched; safe to retry)\nel100 is no longer inside the row it was shown in. Take a new snapshot and choose again.',
+              },
+            },
+          ],
+        },
+      ],
+      tools: {
+        snapshot: { description: 'Snapshot', parameters: { type: 'object' } },
+        click: { description: 'Click', parameters: { type: 'object' } },
+      },
+      retry: { attempts: 1, baseMs: 0, maxMs: 0 },
+    });
+
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(turn.toolCalls).toHaveLength(1);
+    expect(turn.toolCalls[0]?.toolName).toBe('snapshot');
+  });
 });
