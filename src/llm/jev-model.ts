@@ -44,6 +44,7 @@ interface ActionRecord {
   summary: string;
   ref?: string;
   url?: string;
+  scrollDir?: 'down' | 'top' | 'other';
 }
 
 const KNOWN_SITES: SiteTarget[] = [
@@ -125,14 +126,18 @@ function extractActionHistory(prompt: PromptMessage[]): ActionRecord[] {
       const ref = typeof target?.ref === 'string' ? target.ref : undefined;
       const url = typeof inputObj.url === 'string' ? inputObj.url : undefined;
       const text = typeof inputObj.text === 'string' ? inputObj.text : undefined;
+      const scrollDir: ActionRecord['scrollDir'] =
+        part.toolName === 'scroll' ? (inputObj.to === 'top' ? 'top' : 'down') : undefined;
       const summary = url
         ? `${part.toolName}(${url.slice(0, 80)})`
         : text
           ? `${part.toolName}([${ref ?? '?'}], "${text.slice(0, 40)}")`
           : ref
             ? `${part.toolName}([${ref}])`
-            : `${part.toolName}()`;
-      actions.push({ name: part.toolName, summary, ref, url });
+            : scrollDir
+              ? `${part.toolName}(${scrollDir})`
+              : `${part.toolName}()`;
+      actions.push({ name: part.toolName, summary, ref, url, scrollDir });
     }
   }
   return actions;
@@ -390,6 +395,68 @@ export function parseJevSnapshotRefs(snapshot: string): ParsedJevRef[] {
   return out;
 }
 
+function countTrailingDownScrolls(actions: ActionRecord[]): number {
+  let count = 0;
+  for (let i = actions.length - 1; i >= 0; i -= 1) {
+    const a = actions[i]!;
+    if (a.name === 'scroll' && a.scrollDir !== 'top') {
+      count += 1;
+    } else {
+      break;
+    }
+  }
+  return count;
+}
+
+export function selectPriorityRefs(refs: ParsedJevRef[], currentItem?: string, limit = 40): ParsedJevRef[] {
+  if (refs.length <= limit) return refs;
+  const itemTokens = (currentItem ?? '')
+    .toLowerCase()
+    .split(/[^a-z0-9\u3040-\u30ff\u4e00-\u9faf]+/i)
+    .filter(t => t.length >= 2);
+
+  const scored = refs.map((r, index) => {
+    const labelLower = r.label.toLowerCase().trim();
+    const roleLower = r.role.toLowerCase();
+    let score = 0;
+
+    if (r.isInput || roleLower === 'checkbox' || roleLower === 'radio' || roleLower === 'switch') {
+      score += 90;
+    }
+    if (
+      /\b(add to playlist|add to next up|create a playlist|create playlist|playlist|private|public|save|more|options|actions|menu|submit|confirm|close|done|search)\b/i.test(
+        labelLower,
+      ) ||
+      labelLower === '...' ||
+      labelLower === '⋯' ||
+      labelLower === '•••' ||
+      /(プレイリスト|追加|作成|非公開|プライベート|保存|その他|メニュー)/.test(r.label)
+    ) {
+      score += 120;
+    }
+    if (itemTokens.length > 0 && itemTokens.some(t => labelLower.includes(t))) {
+      score += 80;
+    }
+    if (
+      /^(reply|like|repost|share|copy link|follow|following|legal|privacy|cookie manager|imprint|copyright|charts|blog|creator resources|report|mute|play|pause|\d+)$/i.test(
+        labelLower,
+      ) ||
+      labelLower.startsWith('language:')
+    ) {
+      score -= 60;
+    }
+    // Slight preference for top-of-page controls over deep comment sections
+    if (index < 25) score += 15;
+    return { r, index, score };
+  });
+
+  return scored
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .slice(0, limit)
+    .sort((a, b) => a.index - b.index)
+    .map(entry => entry.r);
+}
+
 export function deriveJevInputText(goal: string): string {
   const firstLine = goal.split('\n')[0] ?? goal;
   let s = firstLine.trim();
@@ -506,6 +573,8 @@ interface JevTurnOutcome {
 interface ControllerState {
   goalKey: string;
   itemIndex: number;
+  lastUrl: string;
+  scrollDownOnUrl: number;
 }
 
 function advanceOrFinish(
@@ -595,6 +664,12 @@ async function runJevTurn(
   if (controller.goalKey !== goal) {
     controller.goalKey = goal;
     controller.itemIndex = 0;
+    controller.lastUrl = '';
+    controller.scrollDownOnUrl = 0;
+  }
+  if (url && controller.lastUrl !== url) {
+    controller.lastUrl = url;
+    controller.scrollDownOnUrl = 0;
   }
 
   const lowerUrl = url.trim().toLowerCase();
@@ -638,7 +713,9 @@ async function runJevTurn(
   }
 
   // 2. Structured YAML Situation Report (DOOM-JEV pattern)
-  const capped = refs.slice(0, 40);
+  const currentItem = plan.items[controller.itemIndex];
+  const capped = selectPriorityRefs(refs, currentItem, 40);
+  const consecutiveDownScrolls = Math.max(countTrailingDownScrolls(actions), controller.scrollDownOnUrl);
   const refsBlock = capped
     .map(r => `  - [${r.refId}] ${r.isInput ? '[INPUT] ' : ''}${r.role} ${r.label}`.trimEnd())
     .join('\n');
@@ -650,7 +727,6 @@ async function runJevTurn(
           .join('\n')
       : '  - (none)';
 
-  const currentItem = plan.items[controller.itemIndex];
   const progressLine =
     plan.items.length > 0
       ? `progress: ${controller.itemIndex + 1}/${plan.items.length} (remaining: ${plan.items.length - controller.itemIndex - 1})\ncurrent_item: ${currentItem}`
@@ -662,13 +738,17 @@ async function runJevTurn(
     progressLine,
     `playlist_name_candidate: ${plan.playlistName}`,
     `current_url: ${url.slice(0, 180)}`,
+    `consecutive_scroll_down: ${consecutiveDownScrolls}`,
     'recent_actions:',
     recentBlock,
     'visible_refs:',
     refsBlock,
     '',
     'rules:',
-    '  - Never repeat the exact same click if it already opened a menu or had no effect; pick the next menu item or scroll.',
+    '  - On track/media pages (e.g. SoundCloud), "Add to playlist" is inside the "More" ("...") menu near the top of the page. Click "More" / "..." instead of scrolling into comments.',
+    '  - NEVER scroll down into comment sections. If you only see comments/replies or scrolled down without finding the button, choose scroll_top.',
+    '  - In a playlist dialog: type playlist_name into the title [INPUT], select Private if requested, and click Save/Create.',
+    '  - Never repeat the exact same click if it already opened a menu or had no effect; pick the next menu item.',
     '  - For multi-item lists, choose advance_item ONLY after the current_item has been added/completed on the page.',
     '  - Choose done ONLY when the entire instruction (all items if multi-item) is complete.',
     '  - Choose type_ref only with an [INPUT] ref.',
@@ -681,12 +761,18 @@ async function runJevTurn(
   refCriteria.none = 'No element needs clicking or typing (scrolling, waiting, advancing item, or done)';
 
   const actionCriteria: Record<string, string> = {
-    click_ref: 'Click the selected target_ref (link, button, menu item, checkbox, Add to playlist, Create, Save)',
+    click_ref: 'Click the selected target_ref (link, button, More/... menu, Add to playlist, Create, Private, Save)',
     type_ref: 'Type text into the selected [INPUT] target_ref and submit',
-    scroll_down: 'Target element is not visible yet; scroll down to reveal more results or controls',
     wait: 'Page or modal is still loading; wait briefly',
     done: 'All tasks and all items are completely finished',
   };
+  if (consecutiveDownScrolls < 2) {
+    actionCriteria.scroll_down = 'Target element is not visible yet; scroll down slightly (never scroll into comments)';
+  }
+  if (consecutiveDownScrolls >= 1 || actions.some(a => a.name === 'scroll')) {
+    actionCriteria.scroll_top =
+      'Scroll back to the top of the page where the main player, track controls, and More (...) menu live';
+  }
   if (plan.items.length > 0) {
     actionCriteria.advance_item =
       'Current item is already added/processed; move on to search the next item in the queue';
@@ -763,7 +849,25 @@ async function runJevTurn(
     return advanceOrFinish(plan, controller, toolNames, url, inputTokens, cost);
   }
 
+  if (actionType === 'scroll_top' && toolNames.has('scroll')) {
+    controller.scrollDownOnUrl = 0;
+    return {
+      toolCall: { name: 'scroll', input: { to: 'top' } },
+      inputTokens,
+      cost,
+    };
+  }
+
   if (actionType === 'scroll_down' && toolNames.has('scroll')) {
+    if (consecutiveDownScrolls >= 2) {
+      controller.scrollDownOnUrl = 0;
+      return {
+        toolCall: { name: 'scroll', input: { to: 'top' } },
+        inputTokens,
+        cost,
+      };
+    }
+    controller.scrollDownOnUrl = consecutiveDownScrolls + 1;
     return {
       toolCall: { name: 'scroll', input: { by: { pages: 0.8 } } },
       inputTokens,
@@ -781,13 +885,22 @@ async function runJevTurn(
 
   const target = capped.find(r => r.refId === chosenRef);
   if (target) {
-    // Anti-stuck: if the exact same ref was clicked twice in a row, scroll instead of looping.
+    // Anti-stuck: if the exact same ref was clicked twice in a row, return to top or try a bounded scroll.
     const lastTwo = actions.slice(-2);
     const stuckOnSameClick =
       actionType === 'click_ref' &&
       lastTwo.length === 2 &&
       lastTwo.every(a => a.name === 'click' && a.ref === target.refId);
     if (stuckOnSameClick && toolNames.has('scroll')) {
+      if (consecutiveDownScrolls >= 1) {
+        controller.scrollDownOnUrl = 0;
+        return {
+          toolCall: { name: 'scroll', input: { to: 'top' } },
+          inputTokens,
+          cost,
+        };
+      }
+      controller.scrollDownOnUrl = consecutiveDownScrolls + 1;
       return {
         toolCall: { name: 'scroll', input: { by: { pages: 0.8 } } },
         inputTokens,
@@ -795,6 +908,7 @@ async function runJevTurn(
       };
     }
 
+    controller.scrollDownOnUrl = 0;
     if ((actionType === 'type_ref' || target.isInput) && toolNames.has('type')) {
       const text =
         inputMode === 'playlist_name'
@@ -821,7 +935,17 @@ async function runJevTurn(
     }
   }
 
+  // Safe fallback when Jev did not return a valid ref: never scroll down infinitely.
   if (toolNames.has('scroll')) {
+    if (consecutiveDownScrolls >= 1) {
+      controller.scrollDownOnUrl = 0;
+      return {
+        toolCall: { name: 'scroll', input: { to: 'top' } },
+        inputTokens,
+        cost,
+      };
+    }
+    controller.scrollDownOnUrl = consecutiveDownScrolls + 1;
     return {
       toolCall: { name: 'scroll', input: { by: { pages: 0.8 } } },
       inputTokens,
@@ -839,7 +963,7 @@ async function runJevTurn(
 export function createJevModel(spec: ModelSpec, options: CreateModelOptions = {}): ChatModel {
   const fetchFn = options.fetch ?? globalThis.fetch;
   let lastCost: number | undefined;
-  const controller: ControllerState = { goalKey: '', itemIndex: 0 };
+  const controller: ControllerState = { goalKey: '', itemIndex: 0, lastUrl: '', scrollDownOnUrl: 0 };
 
   const doStream = async (callOptions: { prompt: PromptMessage[]; tools?: ToolDef[]; abortSignal?: AbortSignal }) => {
     lastCost = undefined;

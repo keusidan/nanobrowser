@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createModel } from '../providers';
 import { listModels, testConnection } from '../connection';
-import { extractJevContext, normalizeJevRoute, parseJevSnapshotRefs, parseTaskPlan } from '../jev-model';
+import {
+  extractJevContext,
+  normalizeJevRoute,
+  parseJevSnapshotRefs,
+  parseTaskPlan,
+  selectPriorityRefs,
+} from '../jev-model';
 import { streamTurn } from '../stream';
 
 describe('jev provider (DOOM-JEV style controller)', () => {
@@ -168,5 +174,89 @@ describe('jev provider (DOOM-JEV style controller)', () => {
     expect(String((turn.toolCalls[0]?.input as { url?: string })?.url)).toBe(
       'https://soundcloud.com/search?q=Track%20Two',
     );
+  });
+
+  it('prioritizes More / Add to playlist controls over repetitive comment Reply buttons', () => {
+    const noisyRefs = [
+      ...Array.from({ length: 45 }, (_, i) => ({
+        refId: `c${i}`,
+        role: 'button',
+        label: i % 2 === 0 ? 'Reply' : 'Like',
+        isInput: false,
+      })),
+      { refId: 'm1', role: 'button', label: 'More', isInput: false },
+      { refId: 'p1', role: 'button', label: 'Add to playlist', isInput: false },
+      { refId: 'pr1', role: 'radio', label: 'Private', isInput: false },
+    ];
+    const selected = selectPriorityRefs(noisyRefs, 'Inverted Silence - Fly Away', 40);
+    const ids = new Set(selected.map(r => r.refId));
+    expect(selected).toHaveLength(40);
+    expect(ids.has('m1')).toBe(true);
+    expect(ids.has('p1')).toBe(true);
+    expect(ids.has('pr1')).toBe(true);
+  });
+
+  it('prevents infinite scroll_down loops by removing scroll_down and recovering to top', async () => {
+    let seenActionKeys: string[] = [];
+    const mockFetch = vi.fn(async (_input: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        questions?: { action_type?: { criteria?: Record<string, string> } };
+      };
+      seenActionKeys = Object.keys(body.questions?.action_type?.criteria ?? {});
+      return new Response(
+        JSON.stringify({
+          answers: {
+            action_type: { type: 'choice', choice: 'scroll_down' },
+            target_ref: { type: 'choice', choice: 'none' },
+            input_mode: { type: 'choice', choice: 'current_item' },
+            is_safe_action: { type: 'noul', noul: 0.99 },
+          },
+          usage: { input_tokens: 30 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as unknown as typeof fetch;
+
+    const chat = createModel(
+      { kind: 'jev', modelName: '~typesafe/jev-latest', apiKey: 'apikey_test' },
+      { fetch: mockFetch },
+    );
+
+    const turn = await streamTurn({
+      chat,
+      system: '',
+      messages: [
+        {
+          role: 'user',
+          content:
+            'Add this track to a private playlist on soundcloud\n<<<page-content 000000000000 site=soundcloud.com>>>\n- [r1] button Reply\n<<<end-page-content 000000000000>>>\n<browser-state>\nactive tab: [1] «Track» «https://soundcloud.com/invertedsilence/fly-away» · rev 4\n</browser-state>',
+        },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'tool-call', toolCallId: 's1', toolName: 'scroll', input: { by: { pages: 0.8 } } },
+            { type: 'tool-call', toolCallId: 's2', toolName: 'scroll', input: { by: { pages: 0.8 } } },
+          ],
+        },
+        {
+          role: 'tool',
+          content: [
+            { type: 'tool-result', toolCallId: 's1', toolName: 'scroll', output: { type: 'text', value: 'scrolled' } },
+            { type: 'tool-result', toolCallId: 's2', toolName: 'scroll', output: { type: 'text', value: 'scrolled' } },
+          ],
+        },
+      ],
+      tools: {
+        scroll: { description: 'Scroll', parameters: { type: 'object' } },
+        click: { description: 'Click', parameters: { type: 'object' } },
+      },
+      retry: { attempts: 1, baseMs: 0, maxMs: 0 },
+    });
+
+    expect(seenActionKeys).not.toContain('scroll_down');
+    expect(seenActionKeys).toContain('scroll_top');
+    expect(turn.toolCalls).toHaveLength(1);
+    expect(turn.toolCalls[0]?.toolName).toBe('scroll');
+    expect(turn.toolCalls[0]?.input).toEqual({ to: 'top' });
   });
 });
