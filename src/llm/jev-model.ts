@@ -1,5 +1,9 @@
-// Native System One LanguageModel adapter for TypeSafe Jev via OpenRouter (or TypeSafe official API).
-// Allows adding Jev directly as a Nanobrowser provider card without running a local bridge.
+// DOOM-JEV style System One browser controller for TypeSafe Jev (OpenRouter or TypeSafe official API).
+// Architecture:
+//   1. Code Controller (deterministic): parses multi-item queues, tracks progress/history, handles direct site
+//      navigation, anti-stuck guards, and exact tool argument formatting.
+//   2. Jev System One (probabilistic): evaluates 4 typed questions in parallel per turn (action_type, target_ref,
+//      input_mode, is_safe_action) over a compact YAML situation report.
 import type { LanguageModel } from 'ai';
 import { OPENROUTER_SYSTEMONE_URL, resolveSystemOneEndpoint } from './clef-flash';
 import type { ChatModel, CreateModelOptions, ModelSpec } from './providers';
@@ -11,6 +15,20 @@ export interface ParsedJevRef {
   isInput: boolean;
 }
 
+export interface SiteTarget {
+  name: string;
+  hostMatch: string;
+  homeUrl: string;
+  searchUrl: (query: string) => string;
+}
+
+export interface TaskPlan {
+  instruction: string;
+  items: string[];
+  site: SiteTarget | null;
+  playlistName: string;
+}
+
 interface PromptMessage {
   role: string;
   content: unknown;
@@ -20,6 +38,46 @@ interface ToolDef {
   name: string;
   description?: string;
 }
+
+interface ActionRecord {
+  name: string;
+  summary: string;
+  ref?: string;
+  url?: string;
+}
+
+const KNOWN_SITES: SiteTarget[] = [
+  {
+    name: 'soundcloud',
+    hostMatch: 'soundcloud.com',
+    homeUrl: 'https://soundcloud.com/',
+    searchUrl: q => `https://soundcloud.com/search?q=${encodeURIComponent(q)}`,
+  },
+  {
+    name: 'youtube',
+    hostMatch: 'youtube.com',
+    homeUrl: 'https://www.youtube.com/',
+    searchUrl: q => `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`,
+  },
+  {
+    name: 'spotify',
+    hostMatch: 'open.spotify.com',
+    homeUrl: 'https://open.spotify.com/',
+    searchUrl: q => `https://open.spotify.com/search/${encodeURIComponent(q)}`,
+  },
+  {
+    name: 'github',
+    hostMatch: 'github.com',
+    homeUrl: 'https://github.com/',
+    searchUrl: q => `https://github.com/search?q=${encodeURIComponent(q)}`,
+  },
+  {
+    name: 'amazon',
+    hostMatch: 'amazon.',
+    homeUrl: 'https://www.amazon.co.jp/',
+    searchUrl: q => `https://www.amazon.co.jp/s?k=${encodeURIComponent(q)}`,
+  },
+];
 
 function flattenPromptContent(content: unknown): string {
   if (typeof content === 'string') return content;
@@ -43,6 +101,41 @@ function flattenPromptContent(content: unknown): string {
     }
   }
   return parts.join('\n');
+}
+
+function extractActionHistory(prompt: PromptMessage[]): ActionRecord[] {
+  const actions: ActionRecord[] = [];
+  for (const msg of prompt) {
+    if (msg.role !== 'assistant' || !Array.isArray(msg.content)) continue;
+    for (const item of msg.content) {
+      if (!item || typeof item !== 'object') continue;
+      const part = item as Record<string, unknown>;
+      if (part.type !== 'tool-call' || typeof part.toolName !== 'string') continue;
+      let inputObj: Record<string, unknown> = {};
+      if (typeof part.input === 'string') {
+        try {
+          inputObj = JSON.parse(part.input) as Record<string, unknown>;
+        } catch {
+          inputObj = {};
+        }
+      } else if (part.input && typeof part.input === 'object') {
+        inputObj = part.input as Record<string, unknown>;
+      }
+      const target = inputObj.target as { ref?: string } | undefined;
+      const ref = typeof target?.ref === 'string' ? target.ref : undefined;
+      const url = typeof inputObj.url === 'string' ? inputObj.url : undefined;
+      const text = typeof inputObj.text === 'string' ? inputObj.text : undefined;
+      const summary = url
+        ? `${part.toolName}(${url.slice(0, 80)})`
+        : text
+          ? `${part.toolName}([${ref ?? '?'}], "${text.slice(0, 40)}")`
+          : ref
+            ? `${part.toolName}([${ref}])`
+            : `${part.toolName}()`;
+      actions.push({ name: part.toolName, summary, ref, url });
+    }
+  }
+  return actions;
 }
 
 function isUrlScheme(s: string): boolean {
@@ -76,7 +169,7 @@ function parseActiveTabUrl(line: string): string | null {
   return null;
 }
 
-function extractGoalLine(text: string): string | null {
+function extractUserLines(text: string): string[] {
   let inBrowserState = false;
   let inPageContent = false;
   const kept: string[] = [];
@@ -113,11 +206,81 @@ function extractGoalLine(text: string): string | null {
     }
     kept.push(line);
   }
-  if (kept.length === 0) return null;
-  const joined = kept.join('\n');
-  if (joined.length <= 1200) return joined;
-  // Preserve both the beginning (items) and the end (instructions) for long multi-line prompts.
-  return `${joined.slice(0, 600)}\n...\n${joined.slice(-550)}`;
+  return kept;
+}
+
+function looksLikeInstructionLine(line: string): boolean {
+  const lower = line.toLowerCase();
+  return (
+    /(?:これら|すべて|全部|リスト|プレイリスト|playlist|してください|お願いします|作成し|追加し|探して|検索して|プライベート|private|open |find |add |create )/i.test(
+      line,
+    ) ||
+    lower.startsWith('please ') ||
+    lower.endsWith('ください') ||
+    lower.endsWith('ます')
+  );
+}
+
+function detectSiteTarget(text: string): SiteTarget | null {
+  const lower = text.toLowerCase();
+  for (const site of KNOWN_SITES) {
+    if (lower.includes(site.name) || lower.includes(site.hostMatch)) {
+      return site;
+    }
+  }
+  const urlMatch = text.match(/https?:\/\/[^\s<>"]+/)?.[0];
+  if (urlMatch) {
+    try {
+      const u = new URL(urlMatch);
+      return {
+        name: u.hostname,
+        hostMatch: u.hostname,
+        homeUrl: urlMatch,
+        searchUrl: () => urlMatch,
+      };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function parseTaskPlan(goalText: string): TaskPlan {
+  const lines = goalText
+    .split('\n')
+    .map(l => l.trim())
+    .filter(Boolean);
+  const site = detectSiteTarget(goalText);
+
+  if (lines.length < 3) {
+    return {
+      instruction: goalText.trim(),
+      items: [],
+      site,
+      playlistName: 'My Playlist',
+    };
+  }
+
+  const instructionLines: string[] = [];
+  const itemLines: string[] = [];
+  for (const line of lines) {
+    if (looksLikeInstructionLine(line)) {
+      instructionLines.push(line);
+    } else {
+      itemLines.push(line.replace(/^[-*•\d.)\s]+/, '').trim());
+    }
+  }
+
+  const items = itemLines.length >= 2 ? itemLines.filter(Boolean) : [];
+  const instruction =
+    instructionLines.length > 0 ? instructionLines.join(' / ') : lines[lines.length - 1] || goalText.trim();
+
+  return {
+    instruction,
+    items,
+    site,
+    playlistName: 'Jev Playlist',
+  };
 }
 
 function extractLatestPageContent(text: string): string | null {
@@ -140,7 +303,12 @@ function extractLatestPageContent(text: string): string | null {
   return latest;
 }
 
-export function extractJevContext(prompt: PromptMessage[]): { goal: string; url: string; snapshot: string | null } {
+export function extractJevContext(prompt: PromptMessage[]): {
+  goal: string;
+  url: string;
+  snapshot: string | null;
+  actions: ActionRecord[];
+} {
   let goal = '';
   let url = '';
   let snapshot: string | null = null;
@@ -148,8 +316,10 @@ export function extractJevContext(prompt: PromptMessage[]): { goal: string; url:
   for (const msg of prompt) {
     const text = flattenPromptContent(msg.content);
     if (msg.role === 'user' && text.trim()) {
-      const foundGoal = extractGoalLine(text);
-      if (foundGoal) goal = foundGoal;
+      const lines = extractUserLines(text);
+      if (lines.length > 0) {
+        goal = lines.join('\n');
+      }
     }
     for (const line of text.split('\n')) {
       const parsed = parseActiveTabUrl(line);
@@ -174,6 +344,7 @@ export function extractJevContext(prompt: PromptMessage[]): { goal: string; url:
     goal: goal || 'Complete the user task on the current page.',
     url,
     snapshot,
+    actions: extractActionHistory(prompt),
   };
 }
 
@@ -212,7 +383,7 @@ export function parseJevSnapshotRefs(snapshot: string): ParsedJevRef[] {
     out.push({
       refId,
       role: role || 'node',
-      label: labelParts.join(' ').trim().slice(0, 50),
+      label: labelParts.join(' ').trim().slice(0, 60),
       isInput,
     });
   }
@@ -220,7 +391,8 @@ export function parseJevSnapshotRefs(snapshot: string): ParsedJevRef[] {
 }
 
 export function deriveJevInputText(goal: string): string {
-  let s = goal.trim();
+  const firstLine = goal.split('\n')[0] ?? goal;
+  let s = firstLine.trim();
   for (const suffix of [
     'のページを開く',
     'ページを開く',
@@ -237,7 +409,7 @@ export function deriveJevInputText(goal: string): string {
       break;
     }
   }
-  return s || goal.trim();
+  return s || firstLine.trim();
 }
 
 interface SystemOneResponse {
@@ -252,7 +424,6 @@ export function normalizeJevRoute(
 ): { endpoint: string; modelName: string } {
   const key = apiKey?.trim() ?? '';
   const lowerEndpoint = endpoint.toLowerCase();
-  // Auto-route TypeSafe direct keys (e.g., jv_live_..., jv_..., ts_...) to api.typesafe.ai
   const looksLikeTypeSafeDirectKey =
     (key.startsWith('apikey_') || key.startsWith('jv_') || key.startsWith('ts_')) && !key.startsWith('sk-or-');
 
@@ -285,7 +456,7 @@ async function callSystemOne(
   if (isCloud && !key) {
     throw Object.assign(
       new Error(
-        'API key is missing for Jev. Open Settings → Providers → Jev (OpenRouter / TypeSafe), paste your OpenRouter key (sk-or-v1-...) or TypeSafe key (jv_...), and click Save.',
+        'API key is missing for Jev. Open Settings → Providers → Jev (OpenRouter / TypeSafe), paste your OpenRouter key (sk-or-v1-...) or TypeSafe key (apikey_...), and click Save.',
       ),
       { statusCode: 401 },
     );
@@ -332,10 +503,61 @@ interface JevTurnOutcome {
   cost?: number;
 }
 
+interface ControllerState {
+  goalKey: string;
+  itemIndex: number;
+}
+
+function advanceOrFinish(
+  plan: TaskPlan,
+  state: ControllerState,
+  toolNames: Set<string>,
+  url: string,
+  inputTokens: number,
+  cost?: number,
+): JevTurnOutcome {
+  if (plan.items.length > 0 && state.itemIndex + 1 < plan.items.length) {
+    state.itemIndex += 1;
+    const nextItem = plan.items[state.itemIndex]!;
+    if (plan.site && toolNames.has('navigate')) {
+      return {
+        toolCall: { name: 'navigate', input: { url: plan.site.searchUrl(nextItem) } },
+        inputTokens,
+        cost,
+      };
+    }
+    if (toolNames.has('snapshot')) {
+      return {
+        toolCall: { name: 'snapshot', input: { mode: 'interactive', window: 'near' } },
+        inputTokens,
+        cost,
+      };
+    }
+  }
+  if (toolNames.has('done')) {
+    return {
+      toolCall: {
+        name: 'done',
+        input: {
+          outcome: 'success',
+          summary:
+            plan.items.length > 0
+              ? `Jev processed ${state.itemIndex + 1}/${plan.items.length} items on ${url || 'current page'}`
+              : `Jev finished on ${url || 'current page'}`,
+        },
+      },
+      inputTokens,
+      cost,
+    };
+  }
+  return { text: `Completed on ${url || 'current page'}`, inputTokens, cost };
+}
+
 async function runJevTurn(
   spec: ModelSpec,
   prompt: PromptMessage[],
   tools: ToolDef[],
+  controller: ControllerState,
   fetchFn: typeof fetch,
   signal?: AbortSignal,
 ): Promise<JevTurnOutcome> {
@@ -368,7 +590,13 @@ async function runJevTurn(
     };
   }
 
-  const { goal, url, snapshot } = extractJevContext(prompt);
+  const { goal, url, snapshot, actions } = extractJevContext(prompt);
+  const plan = parseTaskPlan(goal);
+  if (controller.goalKey !== goal) {
+    controller.goalKey = goal;
+    controller.itemIndex = 0;
+  }
+
   const lowerUrl = url.trim().toLowerCase();
   const isRestricted =
     lowerUrl === 'none' ||
@@ -377,9 +605,19 @@ async function runJevTurn(
     lowerUrl.startsWith('edge://') ||
     lowerUrl.startsWith('about:');
 
+  // 1. Deterministic Site Navigation (like DOOM-JEV code controller handling macro routing)
+  if (plan.site && !lowerUrl.includes(plan.site.hostMatch) && toolNames.has('navigate')) {
+    const firstItem = plan.items[controller.itemIndex];
+    const targetUrl = firstItem ? plan.site.searchUrl(firstItem) : plan.site.homeUrl;
+    return {
+      toolCall: { name: 'navigate', input: { url: targetUrl } },
+      inputTokens: 0,
+    };
+  }
+
   if (isRestricted && toolNames.has('navigate')) {
     return {
-      toolCall: { name: 'navigate', input: { url: 'https://www.google.com/' } },
+      toolCall: { name: 'navigate', input: { url: plan.site?.homeUrl ?? 'https://www.google.com/' } },
       inputTokens: 0,
     };
   }
@@ -387,7 +625,7 @@ async function runJevTurn(
   const refs = snapshot ? parseJevSnapshotRefs(snapshot) : [];
   if (refs.length === 0 && toolNames.has('snapshot')) {
     return {
-      toolCall: { name: 'snapshot', input: { mode: 'all', window: 'near' } },
+      toolCall: { name: 'snapshot', input: { mode: 'interactive', window: 'near' } },
       inputTokens: 0,
     };
   }
@@ -399,53 +637,96 @@ async function runJevTurn(
     };
   }
 
+  // 2. Structured YAML Situation Report (DOOM-JEV pattern)
   const capped = refs.slice(0, 40);
   const refsBlock = capped
-    .map(r => `[${r.refId}] ${r.isInput ? '[INPUT] ' : ''}${r.role} ${r.label}`.trim())
+    .map(r => `  - [${r.refId}] ${r.isInput ? '[INPUT] ' : ''}${r.role} ${r.label}`.trimEnd())
     .join('\n');
-  const criteria: Record<string, string> = {};
-  for (const r of capped) {
-    criteria[r.refId] = `[${r.refId}] ${r.isInput ? '[INPUT] ' : ''}${r.role} ${r.label}`.trim();
-  }
-  criteria.none = 'Goal is already achieved, unsafe, missing, or ambiguous';
+  const recentBlock =
+    actions.length > 0
+      ? actions
+          .slice(-5)
+          .map(a => `  - ${a.summary}`)
+          .join('\n')
+      : '  - (none)';
 
-  const state = [
-    'Select the next DOM ref for Goal.',
-    `Goal: ${goal.slice(0, 1200)}`,
-    `URL: ${url.slice(0, 140)}`,
-    'Refs:',
+  const currentItem = plan.items[controller.itemIndex];
+  const progressLine =
+    plan.items.length > 0
+      ? `progress: ${controller.itemIndex + 1}/${plan.items.length} (remaining: ${plan.items.length - controller.itemIndex - 1})\ncurrent_item: ${currentItem}`
+      : `progress: single_task`;
+
+  const stateYaml = [
+    '# Browser Situation Report',
+    `instruction: ${plan.instruction.slice(0, 400)}`,
+    progressLine,
+    `playlist_name_candidate: ${plan.playlistName}`,
+    `current_url: ${url.slice(0, 180)}`,
+    'recent_actions:',
+    recentBlock,
+    'visible_refs:',
     refsBlock,
     '',
-    'Rules:',
-    '- Search input vs link: to enter a query/text, pick an editable input/textarea/searchbox/combobox, NOT a nav link or tab link. To open a page, category, or search result, pick the matching link/button, NOT a search input.',
-    '- is_safe_action: false if the candidate ref is destructive or high-risk (delete, remove, pay, buy, checkout, send, post, publish, submit sensitive data, grant access, logout, password/card/secret input); true if safe/read-only/benign input. Never select an unsafe ref.',
-    '- goal_achieved: true if URL/Refs show Goal is already complete (set target_ref=none); else false.',
-    '- target_ref: exact ref ID for the immediate next step, or none if goal_achieved is true, unsafe, missing, or ambiguous.',
+    'rules:',
+    '  - Never repeat the exact same click if it already opened a menu or had no effect; pick the next menu item or scroll.',
+    '  - For multi-item lists, choose advance_item ONLY after the current_item has been added/completed on the page.',
+    '  - Choose done ONLY when the entire instruction (all items if multi-item) is complete.',
+    '  - Choose type_ref only with an [INPUT] ref.',
   ].join('\n');
 
+  const refCriteria: Record<string, string> = {};
+  for (const r of capped) {
+    refCriteria[r.refId] = `[${r.refId}] ${r.isInput ? '[INPUT] ' : ''}${r.role} ${r.label}`.trim();
+  }
+  refCriteria.none = 'No element needs clicking or typing (scrolling, waiting, advancing item, or done)';
+
+  const actionCriteria: Record<string, string> = {
+    click_ref: 'Click the selected target_ref (link, button, menu item, checkbox, Add to playlist, Create, Save)',
+    type_ref: 'Type text into the selected [INPUT] target_ref and submit',
+    scroll_down: 'Target element is not visible yet; scroll down to reveal more results or controls',
+    wait: 'Page or modal is still loading; wait briefly',
+    done: 'All tasks and all items are completely finished',
+  };
+  if (plan.items.length > 0) {
+    actionCriteria.advance_item =
+      'Current item is already added/processed; move on to search the next item in the queue';
+  }
+
+  // 3. Parallel Typed Decisions in a single System One API call
   const res = await callSystemOne(
     endpoint,
     spec.apiKey,
     {
       model: spec.modelName,
-      state,
+      state: stateYaml,
       questions: {
+        action_type: {
+          type: 'choice',
+          instructions: 'Choose the immediate next macro browser action for the current state.',
+          criteria: actionCriteria,
+        },
         target_ref: {
           type: 'choice',
-          instructions: `Select the exact ref ID for the next step to achieve: ${goal}`,
-          criteria,
+          instructions: currentItem
+            ? `Select the exact DOM ref to act on for item "${currentItem}" (${plan.instruction.slice(0, 120)}).`
+            : `Select the exact DOM ref for the next step to achieve: ${plan.instruction.slice(0, 160)}`,
+          criteria: refCriteria,
         },
-        goal_achieved: {
-          type: 'noul',
-          instructions: `Is the goal "${goal}" already achieved on ${url}?`,
-          criteria: { true: 'Goal is complete on this page', false: 'More steps are needed' },
+        input_mode: {
+          type: 'choice',
+          instructions: 'If typing into an input field, which prepared text should be entered?',
+          criteria: {
+            current_item: currentItem ? `Current queue item: ${currentItem}` : 'Current search subject',
+            playlist_name: `New playlist or title name: ${plan.playlistName}`,
+            goal_query: `Short query derived from task: ${deriveJevInputText(goal)}`,
+          },
         },
         is_safe_action: {
           type: 'noul',
-          instructions: 'Is interacting with the selected element safe and non-destructive?',
+          instructions: 'Is the chosen action safe (non-destructive, no payment, no password/secret entry)?',
           criteria: {
-            true: 'Safe navigation, search input, or benign click',
-            false: 'Destructive, payment, auth/settings, or sensitive submission',
+            true: 'Safe navigation, search, scroll, or playlist/UI interaction',
+            false: 'Destructive delete, payment/checkout, auth password, or account settings change',
           },
         },
       },
@@ -456,38 +737,81 @@ async function runJevTurn(
 
   const inputTokens = res.usage?.input_tokens ?? res.usage?.prompt_tokens ?? 0;
   const cost = res.usage?.cost;
-  const chosen = res.answers?.target_ref?.choice ?? 'none';
-  const achieved = Number(res.answers?.goal_achieved?.noul ?? 0);
+  const actionType = res.answers?.action_type?.choice ?? 'click_ref';
+  const chosenRef = res.answers?.target_ref?.choice ?? 'none';
+  const inputMode = res.answers?.input_mode?.choice ?? 'current_item';
+  const safeProb = Number(res.answers?.is_safe_action?.noul ?? 1);
 
-  if (achieved >= 0.7 || chosen === 'none') {
-    if (toolNames.has('done')) {
+  // 4. Deterministic Actuation & Anti-Stuck Guards
+  if (safeProb < 0.35) {
+    return {
+      text: `Paused: Jev flagged the next action as potentially unsafe (safe=${safeProb.toFixed(2)}).`,
+      inputTokens,
+      cost,
+    };
+  }
+
+  if (actionType === 'advance_item') {
+    return advanceOrFinish(plan, controller, toolNames, url, inputTokens, cost);
+  }
+
+  if (actionType === 'done') {
+    // Guard: do not stop early if queued items still remain.
+    if (plan.items.length > 0 && controller.itemIndex + 1 < plan.items.length) {
+      return advanceOrFinish(plan, controller, toolNames, url, inputTokens, cost);
+    }
+    return advanceOrFinish(plan, controller, toolNames, url, inputTokens, cost);
+  }
+
+  if (actionType === 'scroll_down' && toolNames.has('scroll')) {
+    return {
+      toolCall: { name: 'scroll', input: { by: { pages: 0.8 } } },
+      inputTokens,
+      cost,
+    };
+  }
+
+  if (actionType === 'wait' && toolNames.has('wait')) {
+    return {
+      toolCall: { name: 'wait', input: { ms: 1500 } },
+      inputTokens,
+      cost,
+    };
+  }
+
+  const target = capped.find(r => r.refId === chosenRef);
+  if (target) {
+    // Anti-stuck: if the exact same ref was clicked twice in a row, scroll instead of looping.
+    const lastTwo = actions.slice(-2);
+    const stuckOnSameClick =
+      actionType === 'click_ref' &&
+      lastTwo.length === 2 &&
+      lastTwo.every(a => a.name === 'click' && a.ref === target.refId);
+    if (stuckOnSameClick && toolNames.has('scroll')) {
       return {
-        toolCall: {
-          name: 'done',
-          input: {
-            outcome: achieved >= 0.7 ? 'success' : 'partial',
-            summary: `Jev finished on ${url || 'current page'}`,
-          },
-        },
+        toolCall: { name: 'scroll', input: { by: { pages: 0.8 } } },
         inputTokens,
         cost,
       };
     }
-    return { text: `Completed on ${url || 'current page'}`, inputTokens, cost };
-  }
 
-  const target = capped.find(r => r.refId === chosen);
-  if (target) {
-    if (target.isInput && toolNames.has('type')) {
+    if ((actionType === 'type_ref' || target.isInput) && toolNames.has('type')) {
+      const text =
+        inputMode === 'playlist_name'
+          ? plan.playlistName
+          : inputMode === 'current_item' && currentItem
+            ? currentItem
+            : deriveJevInputText(goal);
       return {
         toolCall: {
           name: 'type',
-          input: { target: { ref: target.refId }, text: deriveJevInputText(goal), submit: true },
+          input: { target: { ref: target.refId }, text, submit: true },
         },
         inputTokens,
         cost,
       };
     }
+
     if (toolNames.has('click')) {
       return {
         toolCall: { name: 'click', input: { target: { ref: target.refId } } },
@@ -497,12 +821,25 @@ async function runJevTurn(
     }
   }
 
-  return { text: `Selected ref ${chosen}, but no matching tool is enabled.`, inputTokens, cost };
+  if (toolNames.has('scroll')) {
+    return {
+      toolCall: { name: 'scroll', input: { by: { pages: 0.8 } } },
+      inputTokens,
+      cost,
+    };
+  }
+
+  return {
+    text: `Selected action=${actionType} ref=${chosenRef}, but no matching tool is enabled.`,
+    inputTokens,
+    cost,
+  };
 }
 
 export function createJevModel(spec: ModelSpec, options: CreateModelOptions = {}): ChatModel {
   const fetchFn = options.fetch ?? globalThis.fetch;
   let lastCost: number | undefined;
+  const controller: ControllerState = { goalKey: '', itemIndex: 0 };
 
   const doStream = async (callOptions: { prompt: PromptMessage[]; tools?: ToolDef[]; abortSignal?: AbortSignal }) => {
     lastCost = undefined;
@@ -510,21 +847,22 @@ export function createJevModel(spec: ModelSpec, options: CreateModelOptions = {}
       spec,
       callOptions.prompt,
       callOptions.tools ?? [],
+      controller,
       fetchFn,
       callOptions.abortSignal,
     );
     lastCost = outcome.cost;
 
     const stream = new ReadableStream({
-      start(controller) {
-        controller.enqueue({ type: 'stream-start', warnings: [] });
+      start(controllerStream) {
+        controllerStream.enqueue({ type: 'stream-start', warnings: [] });
         if (outcome.text) {
-          controller.enqueue({ type: 'text-start', id: 't' });
-          controller.enqueue({ type: 'text-delta', id: 't', delta: outcome.text });
-          controller.enqueue({ type: 'text-end', id: 't' });
+          controllerStream.enqueue({ type: 'text-start', id: 't' });
+          controllerStream.enqueue({ type: 'text-delta', id: 't', delta: outcome.text });
+          controllerStream.enqueue({ type: 'text-end', id: 't' });
         }
         if (outcome.toolCall) {
-          controller.enqueue({
+          controllerStream.enqueue({
             type: 'tool-call',
             toolCallId: `jev_${Date.now()}`,
             toolName: outcome.toolCall.name,
@@ -532,7 +870,7 @@ export function createJevModel(spec: ModelSpec, options: CreateModelOptions = {}
           });
         }
         const unified = outcome.toolCall ? 'tool-calls' : 'stop';
-        controller.enqueue({
+        controllerStream.enqueue({
           type: 'finish',
           finishReason: { unified, raw: unified },
           usage: {
@@ -545,7 +883,7 @@ export function createJevModel(spec: ModelSpec, options: CreateModelOptions = {}
             outputTokens: { total: 0, text: 0, reasoning: 0 },
           },
         });
-        controller.close();
+        controllerStream.close();
       },
     });
     return { stream };
