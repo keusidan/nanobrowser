@@ -8,7 +8,7 @@ import { createOpenAI } from '@ai-sdk/openai';
 import type { LanguageModel } from 'ai';
 
 export type ProviderKind =
-  'anthropic' | 'openai' | 'gemini' | 'openai-compatible' | 'ollama' | 'lmstudio' | 'openrouter' | 'bedrock';
+  'anthropic' | 'openai' | 'gemini' | 'openai-compatible' | 'ollama' | 'lmstudio' | 'acp' | 'openrouter' | 'bedrock';
 
 /** Everything needed to call one model. The key is passed in; src/llm never reads storage. */
 export interface ModelSpec {
@@ -39,6 +39,7 @@ export interface CreateModelOptions {
 export const DEFAULT_BASE_URLS: Partial<Record<ProviderKind, string>> = {
   ollama: 'http://localhost:11434/v1',
   lmstudio: 'http://localhost:1234/v1',
+  acp: 'http://127.0.0.1:11435/v1',
   openrouter: 'https://openrouter.ai/api/v1',
 };
 
@@ -50,6 +51,7 @@ export const CHAT_COMPLETIONS_KINDS: readonly ProviderKind[] = [
   'openai-compatible',
   'ollama',
   'lmstudio',
+  'acp',
   'openrouter',
 ];
 
@@ -148,7 +150,7 @@ export function openAICompatibleBaseUrl(kind: ProviderKind, baseUrl?: string): s
   if (kind === 'openrouter') return fallback;
   const url = (baseUrl?.trim() || fallback)?.replace(/\/+$/, '');
   if (!url) return undefined;
-  if (kind === 'ollama' || kind === 'lmstudio') return url.endsWith('/v1') ? url : `${url}/v1`;
+  if (kind === 'ollama' || kind === 'lmstudio' || kind === 'acp') return url.endsWith('/v1') ? url : `${url}/v1`;
   return url;
 }
 

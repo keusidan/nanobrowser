@@ -61,6 +61,7 @@ import { upgradeFromOldVersion } from './upgrade';
 import { WHATS_NEW_KEY } from '@src/store/whats-new';
 import { RATING_ANSWER_KEY, RATING_KEY, afterFinishedRun, ratingStorage } from '@src/store/rating';
 import type { ToolCallRequest } from '@src/llm';
+import { evaluateActionWithClefFlash } from '@src/llm';
 import type { DebtEntry } from '@src/agent/completion';
 import { Journal } from './journal';
 import type { Sink } from './journal';
@@ -1319,6 +1320,13 @@ export class RunManager {
           turnCap: settings.turnCap,
           thumbnail,
           agentTool: (call, signal) => this.#agentTool(conversationId, call, signal),
+          clefGate: settings.clefFlashEnabled
+            ? (call, ctx) =>
+                evaluateActionWithClefFlash(
+                  { ollamaUrl: settings.clefFlashUrl, model: settings.clefFlashModel },
+                  { goal: ctx.goal, url: ctx.url, tool: call.toolName, args: call.input },
+                )
+            : undefined,
           restore: restore ? { debt: restore.debt as DebtEntry[], guards: restore.guards } : undefined,
           takeSteering: () => {
             const queue = this.#queues.get(conversationId)?.splice(0) ?? [];

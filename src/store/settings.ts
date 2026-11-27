@@ -38,6 +38,10 @@ export interface Settings {
   analyticsStats: boolean;
   /** A glowing border on the pages a working run acts on. */
   pageBorder: boolean;
+  /** Fast pre-action safety gate backed by Ollama System One (clef-flash). */
+  clefFlashEnabled: boolean;
+  clefFlashUrl: string;
+  clefFlashModel: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -57,6 +61,9 @@ export const DEFAULT_SETTINGS: Settings = {
   analyticsPing: true,
   analyticsStats: true,
   pageBorder: true,
+  clefFlashEnabled: false,
+  clefFlashUrl: 'http://127.0.0.1:11434',
+  clefFlashModel: 'clef-flash:9b-q8_0-4k',
 };
 
 /** Stored settings over the defaults, so a field added later has its default. */
@@ -121,7 +128,7 @@ export const providersStorage = createStorage<ProviderConfig[]>('nb.providers', 
 /** API keys by provider id. Never exported, never logged, never sent anywhere but to their provider. */
 export const keysStorage = createStorage<Record<string, string>>('nb.keys', {}, { liveUpdate: true });
 
-export const LOCAL_KINDS: ReadonlySet<ProviderKind> = new Set(['ollama', 'lmstudio']);
+export const LOCAL_KINDS: ReadonlySet<ProviderKind> = new Set(['ollama', 'lmstudio', 'acp']);
 
 /**
  * A provider with a new base URL. What was learnt about its models describes the old server, so the detected window,

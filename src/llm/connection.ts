@@ -91,7 +91,8 @@ export async function testConnection(
   };
   const result = await streamTurn(probe);
   if (result.error) {
-    const local = spec.kind === 'ollama' || spec.kind === 'lmstudio' || spec.kind === 'openai-compatible';
+    const local =
+      spec.kind === 'ollama' || spec.kind === 'lmstudio' || spec.kind === 'acp' || spec.kind === 'openai-compatible';
     return {
       ok: false,
       toolCalling: false,

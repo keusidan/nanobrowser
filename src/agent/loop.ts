@@ -83,6 +83,11 @@ export interface LoopOptions {
     call: ToolCallRequest,
     signal: AbortSignal,
   ) => Promise<{ text: string; isError: boolean; result?: unknown }>;
+  /** Optional fast safety & alignment gate (e.g. Clef-Flash) before page actions. */
+  clefGate?: (
+    call: ToolCallRequest,
+    ctx: { goal: string; url?: string },
+  ) => Promise<{ safe: number; aligned: number; latencyMs: number } | null>;
 }
 
 export interface LoopEnd {
@@ -524,6 +529,29 @@ export class AgentLoop {
       const tabId = (args.tabId as number | undefined) ?? this.#activeTab;
       if (this.#debt.some(d => d.state === 'open' && d.tabId === tabId)) {
         return { call, kind, isError: true, text: 'refused: verify the last action on this tab before closing it.' };
+      }
+    }
+    if (this.options.clefGate && PAGE_ACTIONS.has(call.toolName)) {
+      const branch = await activeBranch(this.options.conversationId).catch(() => []);
+      const lastUser = [...branch]
+        .reverse()
+        .find((e): e is EntryOf<'message'> => e.type === 'message' && e.message.role === 'user' && !e.appOwned);
+      const goal =
+        lastUser?.message.parts
+          .filter((p): p is { type: 'text'; text: string } => p.type === 'text' && !p.attached)
+          .map(p => p.text)
+          .join(' ')
+          .trim() || '';
+      const activeUrl = this.#activeTab !== null ? this.#seen.get(this.#activeTab) : undefined;
+      const decision = await this.options.clefGate(call, { goal, url: activeUrl }).catch(() => null);
+      if (decision && decision.safe < 0.5) {
+        const pct = Math.round(decision.safe * 100);
+        return {
+          call,
+          kind,
+          isError: true,
+          text: `refused by Clef-Flash safety gate (safe=${pct}%, ${decision.latencyMs}ms): confirm with the user via ask_user before performing this action.`,
+        };
       }
     }
     return null;

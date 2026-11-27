@@ -3,7 +3,7 @@
 // src/llm from this page; settings are written through chrome.storage, with no worker command.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
-import { listModels, MAX_CONTEXT_WINDOW, MIN_CONTEXT_WINDOW } from '@src/llm';
+import { listModels, MAX_CONTEXT_WINDOW, MIN_CONTEXT_WINDOW, testClefFlashConnection } from '@src/llm';
 import type { ConnectionResult, ModelList, ProviderKind } from '@src/llm';
 import type { ReasoningEffort } from '@src/llm/catalogue';
 import {
@@ -40,6 +40,7 @@ export const KINDS: Array<{ kind: ProviderKind; label: string; needsKey: boolean
   { kind: 'bedrock', label: 'AWS Bedrock', needsKey: true, baseUrl: 'us-east-1' },
   { kind: 'ollama', label: 'Ollama', needsKey: false, baseUrl: 'http://localhost:11434' },
   { kind: 'lmstudio', label: 'LM Studio', needsKey: false, baseUrl: 'http://localhost:1234' },
+  { kind: 'acp', label: 'ACP (agy)', needsKey: false, baseUrl: 'http://127.0.0.1:11435' },
   { kind: 'openai-compatible', label: 'OpenAI-compatible', needsKey: false, baseUrl: '' },
 ];
 
@@ -159,6 +160,7 @@ export function ProvidersSection() {
         ) : null}
       </SettingsCard>
       <VoiceCard />
+      <ClefFlashCard />
       <SettingsCard title={t('settings.nav.providers')} className="flex flex-col gap-4">
         <Notice tone="ok">{t('models.keysNote')}</Notice>
         {providers.length ? (
@@ -500,7 +502,7 @@ function ProviderItem({ provider }: { provider: ProviderConfig }) {
             onSave={value => void updateProvider(provider.id, { name: value })}
           />
         </Line>
-        {provider.kind !== 'ollama' && provider.kind !== 'lmstudio' ? (
+        {provider.kind !== 'ollama' && provider.kind !== 'lmstudio' && provider.kind !== 'acp' ? (
           <Line label={keyLabel}>
             <KeyField
               label={keyLabel}
@@ -893,5 +895,62 @@ export function OriginFix({ kind }: { kind: ProviderKind }) {
       <p className="mb-1">{t('models.fix.ollama')}</p>
       <code className="block whitespace-pre-wrap font-mono">{t(key)}</code>
     </Notice>
+  );
+}
+
+function ClefFlashCard() {
+  const settings = useStorage(settingsStorage, DEFAULT_SETTINGS);
+  const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [testing, setTesting] = useState(false);
+
+  const runTest = async () => {
+    setTesting(true);
+    const res = await testClefFlashConnection({
+      ollamaUrl: settings.clefFlashUrl,
+      model: settings.clefFlashModel,
+    });
+    setTesting(false);
+    setStatus(
+      res.ok
+        ? { ok: true, text: `OK (${res.latencyMs ?? 0} ms)` }
+        : { ok: false, text: res.error || 'Connection failed' },
+    );
+  };
+
+  return (
+    <SettingsCard title={t('clefFlash.title')} description={t('clefFlash.hint')} className="flex flex-col gap-3">
+      <label className="flex items-center gap-2.5 text-sm">
+        <input
+          type="checkbox"
+          checked={settings.clefFlashEnabled}
+          onChange={e => void settingsStorage.set(s => ({ ...s, clefFlashEnabled: e.target.checked }))}
+        />
+        <span>{t('clefFlash.enable')}</span>
+      </label>
+      <div className="flex flex-wrap items-center gap-3">
+        <label className="flex items-center gap-2 text-sm">
+          <span className="text-nb-muted">{t('models.baseUrl')}</span>
+          <Input
+            aria-label={t('models.baseUrl')}
+            value={settings.clefFlashUrl}
+            onChange={e => void settingsStorage.set(s => ({ ...s, clefFlashUrl: e.target.value }))}
+            className="w-56"
+          />
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          <span className="text-nb-muted">{t('models.model')}</span>
+          <Input
+            aria-label={t('models.model')}
+            value={settings.clefFlashModel}
+            onChange={e => void settingsStorage.set(s => ({ ...s, clefFlashModel: e.target.value }))}
+            className="w-52"
+          />
+        </label>
+        <Button variant="secondary" disabled={testing} onClick={() => void runTest()}>
+          {testing ? t('models.testing') : t('clefFlash.test')}
+        </Button>
+      </div>
+      {status ? <Notice tone={status.ok ? 'ok' : 'warn'}>{status.text}</Notice> : null}
+    </SettingsCard>
   );
 }

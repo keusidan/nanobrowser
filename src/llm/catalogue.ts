@@ -105,6 +105,9 @@ const range = (pattern: string) => new RegExp(`^${pattern.replace('V', V)}$`);
 // One row per line, so a change to a model is a one-line diff.
 // prettier-ignore
 export const rows: CatalogueRow[] = [
+  // Local ACP bridge (agy + clef-flash)
+  { id: 'acp-clef-flash', match: /^clef-flash/i, kinds: ['acp'], ...cloud(16_384), reasoning: 'none', checked: '2026-11-28', source: 'Local Ollama System One via ACP bridge' },
+  { id: 'acp-default', match: /.+/, family: true, kinds: ['acp'], ...cloud(200_000), reasoning: 'none', checked: '2026-11-28', source: 'Local Antigravity ACP bridge' },
   // Anthropic: https://platform.claude.com/docs/en/models/overview, api.anthropic.com/v1/models, and @ai-sdk/anthropic 4.0.71
   { id: 'claude-fable', match: /^claude-fable-/, ...cloud(1_000_000), reasoning: 'always', checked: D, source: 'https://platform.claude.com/docs/en/models/overview' },
   { id: 'claude-opus-4-legacy', match: /^claude-opus-4(?:[-.]1|-0)?(?:-\d{8})?$/, ...cloud(200_000), reasoning: 'optional', checked: D, source: '@ai-sdk/anthropic@4.0.71 getModelCapabilities (Opus 4 and 4.1)' },

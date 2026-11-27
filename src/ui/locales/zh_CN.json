@@ -468,5 +468,9 @@
   "models.noReasoning": "不推理",
   "notice.reasoningDropped": "此模型不接受推理设置；将不使用该设置继续。",
   "notice.imagesDropped": "此模型不接受图片；将不使用图片继续。",
-  "notice.stopped": "已停止 · 接下来要 Nanobrowser 做什么？"
+  "notice.stopped": "已停止 · 接下来要 Nanobrowser 做什么？",
+  "clefFlash.title": "Clef-Flash 快速安全门控",
+  "clefFlash.hint": "在执行页面操作前使用本地 Ollama System One 进行快速安全检查。",
+  "clefFlash.enable": "启用 Clef-Flash 操作前安全门控",
+  "clefFlash.test": "测试 Clef-Flash"
 }

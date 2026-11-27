@@ -117,6 +117,12 @@ describe('providers', () => {
     expect(r.body.model).toBe('qwen3:8b');
   });
 
+  it('ACP: the local bridge address gets /v1 and needs no key', async () => {
+    const r = await capture({ kind: 'acp', modelName: 'gemini-4-neon-high', baseUrl: 'http://127.0.0.1:11435' });
+    expect(r.url).toBe('http://127.0.0.1:11435/v1/chat/completions');
+    expect(r.body.model).toBe('gemini-4-neon-high');
+  });
+
   it('a custom OpenAI-compatible endpoint uses its base URL as is', async () => {
     const r = await capture({
       kind: 'openai-compatible',
