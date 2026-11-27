@@ -126,7 +126,8 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::clef::{derive_input_text, parse_snapshot_refs};
-    use super::openai::{parse_tool_or_content, ParsedModelReply};
+    use super::openai::{extract_clef_context, parse_tool_or_content, ParsedModelReply};
+    use serde_json::json;
 
     #[test]
     fn parses_fenced_tool_call_json() {
@@ -156,5 +157,41 @@ mod tests {
     fn derives_japanese_search_query() {
         assert_eq!(derive_input_text("githubのarce.aiのページを開く"), "githubのarce.ai");
         assert_eq!(derive_input_text("rust tokio を検索する"), "rust tokio");
+    }
+
+    #[test]
+    fn extracts_nanobrowser_browser_state_and_inlined_snapshot() {
+        let messages = vec![json!({
+            "role": "user",
+            "content": [
+                { "type": "text", "text": "githubのarce.aiのページを開く" },
+                {
+                    "type": "text",
+                    "text": "The text between the page-content markers comes from the web page.\n<<<page-content 000000000000 site=www.google.com>>>\n- [a1] searchbox 検索\n- [a2] button Google 検索\n<<<end-page-content 000000000000>>>"
+                },
+                {
+                    "type": "text",
+                    "text": "<browser-state>\ntime: 2026-11-28 03:27 (Asia/Tokyo) · mode: ask\nactive tab: [12] «Google» «https://www.google.com/» · rev 1\nother tabs: [15] «New Tab» «brave://newtab/»\n</browser-state>"
+                }
+            ]
+        })];
+
+        let (goal, url, snapshot) = extract_clef_context(&messages);
+        assert_eq!(goal, "githubのarce.aiのページを開く");
+        assert_eq!(url, "https://www.google.com/");
+        let snap = snapshot.expect("inlined snapshot should be extracted");
+        let refs = parse_snapshot_refs(&snap);
+        assert_eq!(refs.len(), 2);
+        assert_eq!(refs[0].ref_id, "a1");
+        assert!(refs[0].is_input);
+        assert_eq!(refs[1].ref_id, "a2");
+    }
+
+    #[test]
+    fn ignores_tab_headers_and_notes_in_snapshot_refs() {
+        let snap = "active tab: [12] «Google» «https://www.google.com/» · rev 1\nother tabs: [15] «Docs» «https://example.com/»\n[Nanobrowser note: selection attached]\n- [b1] link Docs";
+        let refs = parse_snapshot_refs(snap);
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].ref_id, "b1");
     }
 }

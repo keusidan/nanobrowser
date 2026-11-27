@@ -131,7 +131,12 @@ pub async fn run_clef_agent_turn(
         });
     }
 
-    let is_restricted = !current_url.starts_with("http://") && !current_url.starts_with("https://");
+    let lower_url = current_url.trim().to_ascii_lowercase();
+    let is_restricted = lower_url == "none"
+        || lower_url.starts_with("chrome://")
+        || lower_url.starts_with("brave://")
+        || lower_url.starts_with("edge://")
+        || lower_url.starts_with("about:");
     if is_restricted && available_tools.iter().any(|t| t == "navigate") {
         return Ok(ClefActionDecision::ToolCall {
             name: "navigate".to_string(),
@@ -244,7 +249,7 @@ pub async fn run_clef_agent_turn(
                 arguments: json!({
                     "target": { "ref": target.ref_id },
                     "text": text,
-                    "enter": true
+                    "submit": true
                 }),
             });
         }
@@ -292,6 +297,17 @@ pub fn parse_snapshot_refs(snapshot: &str) -> Vec<ParsedRef> {
     let mut out = Vec::new();
     for line in snapshot.lines() {
         let trimmed = line.trim();
+        let lower_trimmed = trimmed.to_ascii_lowercase();
+        if lower_trimmed.starts_with("active tab:")
+            || lower_trimmed.starts_with("other tabs:")
+            || lower_trimmed.starts_with("time:")
+            || lower_trimmed.starts_with("pending:")
+            || lower_trimmed.starts_with("[nanobrowser note")
+            || lower_trimmed.starts_with("<<<page-content")
+            || lower_trimmed.starts_with("<<<end-page-content")
+        {
+            continue;
+        }
         let Some(open) = trimmed.find('[') else {
             continue;
         };

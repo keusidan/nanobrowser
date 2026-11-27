@@ -95,14 +95,33 @@ pub async fn chat_completions_handler(
         .await
         {
             Ok(ClefActionDecision::ToolCall { name, arguments }) => {
+                eprintln!(
+                    "[acp-bridge] model={} url={} snapshot={} -> decision=tool:{name} args={arguments}",
+                    req.model,
+                    url,
+                    snapshot.is_some()
+                );
                 let parsed = ParsedModelReply::ToolCalls(vec![(name, arguments)]);
                 return build_completion_response(&completion_id, &req.model, parsed, None, stream);
             }
             Ok(ClefActionDecision::Text { content }) => {
+                eprintln!(
+                    "[acp-bridge] model={} url={} snapshot={} -> decision=text(len={})",
+                    req.model,
+                    url,
+                    snapshot.is_some(),
+                    content.len()
+                );
                 let parsed = ParsedModelReply::Content(content);
                 return build_completion_response(&completion_id, &req.model, parsed, None, stream);
             }
             Err(err) => {
+                eprintln!(
+                    "[acp-bridge] model={} url={} snapshot={} -> error={err}",
+                    req.model,
+                    url,
+                    snapshot.is_some()
+                );
                 return (
                     StatusCode::BAD_GATEWAY,
                     axum::Json(json!({ "error": { "message": err, "type": "clef_error" } })),
@@ -112,6 +131,7 @@ pub async fn chat_completions_handler(
         }
     }
 
+    let (_, url, _) = extract_clef_context(&req.messages);
     let (prompt_text, images) = build_acp_prompt(&req.messages, req.tools.as_deref().unwrap_or(&[]));
     match state.acp.prompt(&req.model, &prompt_text, &images).await {
         Ok(res) => {
@@ -120,14 +140,34 @@ pub async fn chat_completions_handler(
             } else {
                 ParsedModelReply::Content(res.text)
             };
+            match &parsed {
+                ParsedModelReply::ToolCalls(calls) => {
+                    let names: Vec<&str> = calls.iter().map(|(n, _)| n.as_str()).collect();
+                    eprintln!(
+                        "[acp-bridge] model={} url={} -> decision=tool_calls:{:?}",
+                        req.model, url, names
+                    );
+                }
+                ParsedModelReply::Content(text) => {
+                    eprintln!(
+                        "[acp-bridge] model={} url={} -> decision=content(len={})",
+                        req.model,
+                        url,
+                        text.len()
+                    );
+                }
+            }
             let usage = res.usage.map(|u| (u.input_tokens, u.output_tokens, u.total_tokens));
             build_completion_response(&completion_id, &req.model, parsed, usage, stream)
         }
-        Err(err) => (
-            StatusCode::BAD_GATEWAY,
-            axum::Json(json!({ "error": { "message": err, "type": "acp_error" } })),
-        )
-            .into_response(),
+        Err(err) => {
+            eprintln!("[acp-bridge] model={} url={} -> acp_error={err}", req.model, url);
+            (
+                StatusCode::BAD_GATEWAY,
+                axum::Json(json!({ "error": { "message": err, "type": "acp_error" } })),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -143,7 +183,7 @@ fn extract_tool_names(tools: &[Value]) -> Vec<String> {
         .collect()
 }
 
-fn extract_clef_context(messages: &[Value]) -> (String, String, Option<String>) {
+pub fn extract_clef_context(messages: &[Value]) -> (String, String, Option<String>) {
     let mut goal = String::new();
     let mut url = String::new();
     let mut snapshot: Option<String> = None;
@@ -151,29 +191,149 @@ fn extract_clef_context(messages: &[Value]) -> (String, String, Option<String>) 
     for msg in messages {
         let role = msg.get("role").and_then(|r| r.as_str()).unwrap_or("");
         let text = flatten_content(msg.get("content"));
+
         if role == "user" && !text.trim().is_empty() {
-            // Keep the first meaningful non-header line as the user's goal.
-            if let Some(first_line) = text.lines().find(|l| !l.trim().is_empty() && !l.starts_with('<')) {
-                goal = first_line.trim().to_string();
+            if let Some(extracted_goal) = extract_goal_line(&text) {
+                goal = extracted_goal;
             }
         }
+
         for line in text.lines() {
-            if let Some(rest) = line.strip_prefix("Active tab:") {
-                if let Some(http_idx) = rest.find("http") {
-                    url = rest[http_idx..].split_whitespace().next().unwrap_or("").to_string();
-                } else if rest.contains("chrome://") || rest.contains("brave://") || rest.contains("about:") {
-                    url = "chrome://newtab/".to_string();
+            if let Some(parsed_url) = parse_active_tab_url(line) {
+                url = parsed_url;
+            }
+        }
+
+        if role == "tool" {
+            if let Some(block) = extract_latest_page_content(&text) {
+                if block.contains('[') && block.contains(']') {
+                    snapshot = Some(block);
+                }
+            } else if text.contains('[') && text.contains(']') {
+                snapshot = Some(text);
+            }
+        } else if role == "user" {
+            if let Some(block) = extract_latest_page_content(&text) {
+                if block.contains('[') && block.contains(']') {
+                    snapshot = Some(block);
                 }
             }
-        }
-        if role == "tool" && text.contains('[') && text.contains(']') {
-            snapshot = Some(text);
         }
     }
     if goal.is_empty() {
         goal = "Complete the user task on the current page.".to_string();
     }
     (goal, url, snapshot)
+}
+
+fn extract_goal_line(text: &str) -> Option<String> {
+    let mut in_browser_state = false;
+    let mut in_page_content = false;
+
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        let lower = line.to_ascii_lowercase();
+
+        if lower.starts_with("<browser-state>") {
+            in_browser_state = true;
+            continue;
+        }
+        if lower.starts_with("</browser-state>") {
+            in_browser_state = false;
+            continue;
+        }
+        if lower.starts_with("<<<page-content") {
+            in_page_content = true;
+            continue;
+        }
+        if lower.starts_with("<<<end-page-content") {
+            in_page_content = false;
+            continue;
+        }
+        if in_browser_state || in_page_content || line.is_empty() {
+            continue;
+        }
+        if line.starts_with('<')
+            || lower.starts_with("the text between the page-content markers")
+            || lower.starts_with("[nanobrowser note")
+            || lower.starts_with("snapshot ·")
+            || lower.starts_with("active tab:")
+            || lower.starts_with("other tabs:")
+            || lower.starts_with("time:")
+        {
+            continue;
+        }
+        return Some(line.to_string());
+    }
+    None
+}
+
+fn is_url_scheme(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("chrome://")
+        || lower.starts_with("brave://")
+        || lower.starts_with("edge://")
+        || lower.starts_with("about:")
+}
+
+fn parse_active_tab_url(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("active tab:") {
+        return None;
+    }
+    let rest = trimmed["active tab:".len()..].trim();
+    if rest.to_ascii_lowercase().starts_with("none") {
+        return Some("none".to_string());
+    }
+
+    // Prefer guillemet-wrapped URLs: active tab: [12] «Title» «https://...» · rev 1
+    let mut search = rest;
+    while let Some(open) = search.find('«') {
+        let after_open = &search[open + '«'.len_utf8()..];
+        if let Some(close) = after_open.find('»') {
+            let candidate = after_open[..close].trim();
+            if is_url_scheme(candidate) {
+                return Some(candidate.to_string());
+            }
+            search = &after_open[close + '»'.len_utf8()..];
+        } else {
+            break;
+        }
+    }
+
+    // Fallback: raw URL token
+    for token in rest.split_whitespace() {
+        let cleaned = token.trim_matches(|c: char| matches!(c, '«' | '»' | '"' | '\'' | '(' | ')' | '<' | '>'));
+        if is_url_scheme(cleaned) {
+            return Some(cleaned.to_string());
+        }
+    }
+
+    None
+}
+
+fn extract_latest_page_content(text: &str) -> Option<String> {
+    let mut latest: Option<String> = None;
+    let mut cursor = text;
+    while let Some(start) = cursor.find("<<<page-content") {
+        let after_start = &cursor[start..];
+        let Some(header_end) = after_start.find(">>>") else {
+            break;
+        };
+        let body_start = header_end + 3;
+        let rest = &after_start[body_start..];
+        if let Some(end_idx) = rest.find("<<<end-page-content") {
+            latest = Some(rest[..end_idx].trim().to_string());
+            cursor = &rest[end_idx + "<<<end-page-content".len()..];
+        } else {
+            latest = Some(rest.trim().to_string());
+            break;
+        }
+    }
+    latest
 }
 
 fn flatten_content(content: Option<&Value>) -> String {
@@ -197,6 +357,13 @@ fn flatten_content(content: Option<&Value>) -> String {
 fn build_acp_prompt(messages: &[Value], tools: &[Value]) -> (String, Vec<AcpImage>) {
     let mut lines = Vec::new();
     let mut images = Vec::new();
+
+    if !tools.is_empty() {
+        lines.push(
+            "[BRIDGE INSTRUCTION]\nYou are operating as a browser agent model behind an OpenAI-compatible bridge. NEVER invoke your own host/CLI tools (no shell commands, no file operations, no host web search). Only select tools from [AVAILABLE TOOLS] below and respond solely with a single valid JSON object matching [OUTPUT FORMAT REQUIREMENT]."
+                .to_string(),
+        );
+    }
 
     for msg in messages {
         let role = msg.get("role").and_then(|r| r.as_str()).unwrap_or("user");
