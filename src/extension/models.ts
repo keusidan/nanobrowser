@@ -80,10 +80,19 @@ export async function resolveModel(pair: LivePair | null): Promise<ResolvedModel
     detectedLoaded,
     ...learnt(found.model),
   });
+  let resolvedApiKey = keys[found.provider.id];
+  if (
+    !resolvedApiKey &&
+    found.provider.kind === 'jev' &&
+    (found.provider.baseUrl ?? 'https://openrouter.ai/api/v1/systemone').toLowerCase().includes('openrouter.ai')
+  ) {
+    const openrouter = providers.find(p => p.kind === 'openrouter' && keys[p.id]);
+    if (openrouter) resolvedApiKey = keys[openrouter.id];
+  }
   const chat = createModel({
     kind: found.provider.kind,
     modelName: found.model.name,
-    apiKey: keys[found.provider.id],
+    apiKey: resolvedApiKey,
     baseUrl: found.provider.baseUrl,
     maxOutputTokens: profile.maxOutput,
     // Ollama and LM Studio take one request at a time by default; more wait in the extension, not on the server.

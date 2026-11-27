@@ -247,15 +247,26 @@ async function callSystemOne(
   fetchFn: typeof fetch,
   signal?: AbortSignal,
 ): Promise<SystemOneResponse> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const lowerEndpoint = endpoint.toLowerCase();
+  const isCloud = lowerEndpoint.includes('openrouter.ai') || lowerEndpoint.includes('api.typesafe.ai');
   const key = apiKey?.trim();
+  if (isCloud && !key) {
+    throw Object.assign(
+      new Error(
+        'API key is missing for Jev. Open Settings → Providers → Jev (OpenRouter / TypeSafe), paste your OpenRouter API key (sk-or-v1-...), and click Save.',
+      ),
+      { statusCode: 401 },
+    );
+  }
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (key) headers.Authorization = `Bearer ${key}`;
-  if (endpoint.toLowerCase().includes('openrouter.ai')) {
+  if (lowerEndpoint.includes('openrouter.ai')) {
     headers['HTTP-Referer'] = 'https://nanobrowser.ai';
     headers['X-Title'] = 'Nanobrowser ACP';
   }
   const response = await fetchFn(endpoint, {
     method: 'POST',
+    credentials: 'omit',
     headers,
     body: JSON.stringify(payload),
     signal,

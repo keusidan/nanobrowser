@@ -109,6 +109,7 @@ export async function evaluateActionWithClefFlash(
   try {
     const response = await fetchFn(endpoint, {
       method: 'POST',
+      credentials: 'omit',
       headers: buildSystemOneHeaders(endpoint, config.apiKey),
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(5000),
@@ -144,6 +145,7 @@ export async function testClefFlashConnection(
   try {
     const response = await fetchFn(endpoint, {
       method: 'POST',
+      credentials: 'omit',
       headers: buildSystemOneHeaders(endpoint, config.apiKey),
       body: JSON.stringify({
         model: config.model.trim(),
