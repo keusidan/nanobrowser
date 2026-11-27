@@ -849,8 +849,26 @@ async function runJevTurn(
     return advanceOrFinish(plan, controller, toolNames, url, inputTokens, cost);
   }
 
+  const lastAction = actions[actions.length - 1];
+  const justScrolledTop = lastAction?.name === 'scroll' && lastAction.scrollDir === 'top';
+  const clickedRefs = new Set(actions.filter(a => a.name === 'click' && a.ref).map(a => a.ref!));
+  const fallbackClickRef = capped.find(
+    r =>
+      !clickedRefs.has(r.refId) &&
+      (/\b(add to playlist|create a playlist|create playlist|more|private|save|playlist)\b/i.test(r.label) ||
+        r.label.trim() === '...' ||
+        r.label.trim() === '⋯' ||
+        r.label.trim() === '•••'),
+  );
+
   if (actionType === 'scroll_top' && toolNames.has('scroll')) {
-    controller.scrollDownOnUrl = 0;
+    if (justScrolledTop && fallbackClickRef && toolNames.has('click')) {
+      return {
+        toolCall: { name: 'click', input: { target: { ref: fallbackClickRef.refId } } },
+        inputTokens,
+        cost,
+      };
+    }
     return {
       toolCall: { name: 'scroll', input: { to: 'top' } },
       inputTokens,
@@ -860,7 +878,13 @@ async function runJevTurn(
 
   if (actionType === 'scroll_down' && toolNames.has('scroll')) {
     if (consecutiveDownScrolls >= 2) {
-      controller.scrollDownOnUrl = 0;
+      if (justScrolledTop && fallbackClickRef && toolNames.has('click')) {
+        return {
+          toolCall: { name: 'click', input: { target: { ref: fallbackClickRef.refId } } },
+          inputTokens,
+          cost,
+        };
+      }
       return {
         toolCall: { name: 'scroll', input: { to: 'top' } },
         inputTokens,
@@ -935,10 +959,17 @@ async function runJevTurn(
     }
   }
 
-  // Safe fallback when Jev did not return a valid ref: never scroll down infinitely.
-  if (toolNames.has('scroll')) {
+  // Safe fallback when Jev did not return a valid ref: prefer an unclicked action button, never scroll infinitely.
+  if (fallbackClickRef && toolNames.has('click')) {
+    controller.scrollDownOnUrl = 0;
+    return {
+      toolCall: { name: 'click', input: { target: { ref: fallbackClickRef.refId } } },
+      inputTokens,
+      cost,
+    };
+  }
+  if (toolNames.has('scroll') && !justScrolledTop) {
     if (consecutiveDownScrolls >= 1) {
-      controller.scrollDownOnUrl = 0;
       return {
         toolCall: { name: 'scroll', input: { to: 'top' } },
         inputTokens,

@@ -55,6 +55,14 @@ export interface Request {
   chars: number;
 }
 
+export interface TurnTraceInfo {
+  turn: number;
+  activeTabId: number | null;
+  activeUrl?: string;
+  reply: TurnResult;
+  outcomes: CallOutcome[];
+}
+
 export interface LoopOptions {
   conversationId: string;
   runId: string;
@@ -83,6 +91,8 @@ export interface LoopOptions {
     call: ToolCallRequest,
     signal: AbortSignal,
   ) => Promise<{ text: string; isError: boolean; result?: unknown }>;
+  /** Optional per-turn trace hook (screenshots + execution logs). */
+  onTurnComplete?: (info: TurnTraceInfo) => Promise<void>;
   /** Optional fast safety & alignment gate (e.g. Clef-Flash) before page actions. */
   clefGate?: (
     call: ToolCallRequest,
@@ -754,6 +764,17 @@ export class AgentLoop {
   /** After a turn: whether the run ends. */
   async finishTurn(reply: TurnResult, outcomes: CallOutcome[]): Promise<LoopEnd | null> {
     await this.writer.run({ turns: this.#turns, debt: this.#debt, guards: this.guards.state });
+    if (this.options.onTurnComplete) {
+      await this.options
+        .onTurnComplete({
+          turn: this.#turns,
+          activeTabId: this.#activeTab,
+          activeUrl: this.#activeTab !== null ? this.#seen.get(this.#activeTab) : undefined,
+          reply,
+          outcomes,
+        })
+        .catch(() => undefined);
+    }
     const done = outcomes.find(o => o.done)?.done;
     if (done) {
       const status: RunStatus = done.outcome === 'failed' ? 'failed' : 'done';

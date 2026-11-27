@@ -72,6 +72,7 @@ import type { ToolCallRequest } from '@src/llm';
 import { CLEF_FLASH_KEY_ID, evaluateActionWithClefFlash } from '@src/llm';
 import type { DebtEntry } from '@src/agent/completion';
 import { Journal } from './journal';
+import { recordTurnTrace } from './turn-trace';
 import type { Sink } from './journal';
 import { livePair, ModelUnavailable, resolveModel } from './models';
 import { count, deleteKeepingChoices, noteActivity, observe, runEnded, runModel, runStarted } from './analytics';
@@ -1309,6 +1310,7 @@ export class RunManager {
         const session = await this.#openSession(conversationId);
         record.tabs = session.tabIds();
         const tools = toolsForRun({ vision: model.profile.vision });
+        const layer = layerPort(session, this.border);
         const loop = new AgentLoop({
           conversationId,
           runId,
@@ -1321,7 +1323,16 @@ export class RunManager {
           }),
           tools,
           mode: () => this.#modes.get(conversationId) ?? conversation.mode,
-          layer: layerPort(session, this.border),
+          layer,
+          onTurnComplete: info =>
+            recordTurnTrace({
+              layer,
+              conversationId,
+              runId,
+              model: model.chat.spec.modelName,
+              signal: controller.signal,
+              info,
+            }),
           host: this.#host(conversationId, session),
           signal: controller.signal,
           emit: event => this.emit(conversationId, event),

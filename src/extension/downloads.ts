@@ -125,3 +125,32 @@ export async function saveText(
     await revoke(url);
   }
 }
+
+/** Whether the optional `downloads` permission is currently granted. */
+export async function canSaveFiles(): Promise<boolean> {
+  if (!globalThis.chrome?.downloads?.download) return false;
+  if (!globalThis.chrome?.permissions?.contains) return true;
+  return await chrome.permissions.contains({ permissions: ['downloads'] }).catch(() => false);
+}
+
+/**
+ * Saves a data URL (e.g. a PNG screenshot) to the Downloads folder without opening a Save As dialog.
+ */
+export async function saveDataUrl(file: { filename: string; dataUrl: string }, saveAs = false): Promise<SavedFile> {
+  naming.set(file.dataUrl, file.filename);
+  chrome.downloads.onDeterminingFilename.addListener(suggestName);
+  try {
+    const downloadId = await chrome.downloads.download({
+      url: file.dataUrl,
+      filename: file.filename,
+      conflictAction: 'uniquify',
+      saveAs,
+    });
+    const end = await follow(downloadId);
+    const [item] = await chrome.downloads.search({ id: downloadId });
+    const name = item?.filename ? item.filename.split(/[/\\]/).pop()! : file.filename;
+    return { downloadId, name, ...end };
+  } finally {
+    stopNaming(file.dataUrl);
+  }
+}
