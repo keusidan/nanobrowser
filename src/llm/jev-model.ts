@@ -79,6 +79,7 @@ function parseActiveTabUrl(line: string): string | null {
 function extractGoalLine(text: string): string | null {
   let inBrowserState = false;
   let inPageContent = false;
+  const kept: string[] = [];
   for (const raw of text.split('\n')) {
     const line = raw.trim();
     const lower = line.toLowerCase();
@@ -110,9 +111,13 @@ function extractGoalLine(text: string): string | null {
     ) {
       continue;
     }
-    return line;
+    kept.push(line);
   }
-  return null;
+  if (kept.length === 0) return null;
+  const joined = kept.join('\n');
+  if (joined.length <= 1200) return joined;
+  // Preserve both the beginning (items) and the end (instructions) for long multi-line prompts.
+  return `${joined.slice(0, 600)}\n...\n${joined.slice(-550)}`;
 }
 
 function extractLatestPageContent(text: string): string | null {
@@ -394,7 +399,7 @@ async function runJevTurn(
     };
   }
 
-  const capped = refs.slice(0, 25);
+  const capped = refs.slice(0, 40);
   const refsBlock = capped
     .map(r => `[${r.refId}] ${r.isInput ? '[INPUT] ' : ''}${r.role} ${r.label}`.trim())
     .join('\n');
@@ -406,7 +411,7 @@ async function runJevTurn(
 
   const state = [
     'Select the next DOM ref for Goal.',
-    `Goal: ${goal.slice(0, 300)}`,
+    `Goal: ${goal.slice(0, 1200)}`,
     `URL: ${url.slice(0, 140)}`,
     'Refs:',
     refsBlock,
