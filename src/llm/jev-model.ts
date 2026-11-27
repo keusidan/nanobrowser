@@ -240,20 +240,46 @@ interface SystemOneResponse {
   usage?: { input_tokens?: number; prompt_tokens?: number; cost?: number };
 }
 
-async function callSystemOne(
+export function normalizeJevRoute(
   endpoint: string,
+  modelName: string,
+  apiKey: string | undefined,
+): { endpoint: string; modelName: string } {
+  const key = apiKey?.trim() ?? '';
+  const lowerEndpoint = endpoint.toLowerCase();
+  // Auto-route TypeSafe direct keys (e.g., jv_live_..., jv_..., ts_...) to api.typesafe.ai
+  const looksLikeTypeSafeDirectKey = (key.startsWith('jv_') || key.startsWith('ts_')) && !key.startsWith('sk-or-');
+
+  let finalEndpoint = endpoint;
+  if (looksLikeTypeSafeDirectKey && lowerEndpoint.includes('openrouter.ai')) {
+    finalEndpoint = 'https://api.typesafe.ai/v1/systemone';
+  }
+
+  let finalModel = modelName.trim();
+  if (finalEndpoint.toLowerCase().includes('api.typesafe.ai')) {
+    finalModel = finalModel.replace(/^~?typesafe\//i, '');
+  }
+  return { endpoint: finalEndpoint, modelName: finalModel };
+}
+
+async function callSystemOne(
+  rawEndpoint: string,
   apiKey: string | undefined,
   payload: Record<string, unknown>,
   fetchFn: typeof fetch,
   signal?: AbortSignal,
 ): Promise<SystemOneResponse> {
+  const key = apiKey?.trim();
+  const routed = normalizeJevRoute(rawEndpoint, String(payload.model ?? ''), key);
+  const endpoint = routed.endpoint;
+  const finalPayload = { ...payload, model: routed.modelName };
   const lowerEndpoint = endpoint.toLowerCase();
   const isCloud = lowerEndpoint.includes('openrouter.ai') || lowerEndpoint.includes('api.typesafe.ai');
-  const key = apiKey?.trim();
+
   if (isCloud && !key) {
     throw Object.assign(
       new Error(
-        'API key is missing for Jev. Open Settings → Providers → Jev (OpenRouter / TypeSafe), paste your OpenRouter API key (sk-or-v1-...), and click Save.',
+        'API key is missing for Jev. Open Settings → Providers → Jev (OpenRouter / TypeSafe), paste your OpenRouter key (sk-or-v1-...) or TypeSafe key (jv_...), and click Save.',
       ),
       { statusCode: 401 },
     );
@@ -268,17 +294,25 @@ async function callSystemOne(
     method: 'POST',
     credentials: 'omit',
     headers,
-    body: JSON.stringify(payload),
+    body: JSON.stringify(finalPayload),
     signal,
   });
   if (!response.ok) {
     const text = await response.text().catch(() => '');
     let msg = text || response.statusText;
     try {
-      const parsed = JSON.parse(text) as { error?: { message?: string } };
+      const parsed = JSON.parse(text) as {
+        error?: { message?: string };
+        detail?: { message?: string } | string;
+      };
       if (parsed?.error?.message) msg = parsed.error.message;
+      else if (typeof parsed?.detail === 'string') msg = parsed.detail;
+      else if (parsed?.detail?.message) msg = parsed.detail.message;
     } catch {
       // keep raw text
+    }
+    if (response.status === 401 && lowerEndpoint.includes('openrouter.ai') && key && !key.startsWith('sk-or-')) {
+      msg = `${msg} (OpenRouter requires an sk-or-v1-... API key; for a TypeSafe key, use https://api.typesafe.ai/v1/systemone)`;
     }
     throw Object.assign(new Error(`HTTP ${response.status}: ${msg}`), { statusCode: response.status });
   }

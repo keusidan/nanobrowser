@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createModel } from '../providers';
 import { listModels, testConnection } from '../connection';
-import { extractJevContext, parseJevSnapshotRefs } from '../jev-model';
+import { extractJevContext, normalizeJevRoute, parseJevSnapshotRefs } from '../jev-model';
 
 describe('jev provider', () => {
   it('lists OpenRouter Jev models by default and TypeSafe models for api.typesafe.ai', async () => {
@@ -73,5 +73,18 @@ describe('jev provider', () => {
     const chat = createModel({ kind: 'jev', modelName: 'typesafe/jev-1.14', apiKey: 'sk-or-test' });
     expect(chat.spec.kind).toBe('jev');
     expect(typeof chat.takeCost).toBe('function');
+  });
+
+  it('auto-routes TypeSafe jv_ keys to api.typesafe.ai and strips typesafe/ prefix', () => {
+    expect(normalizeJevRoute('https://openrouter.ai/api/v1/systemone', 'typesafe/jev-1.14', 'jv_live_123')).toEqual({
+      endpoint: 'https://api.typesafe.ai/v1/systemone',
+      modelName: 'jev-1.14',
+    });
+    expect(normalizeJevRoute('https://openrouter.ai/api/v1/systemone', '~typesafe/jev-latest', 'sk-or-v1-abc')).toEqual(
+      {
+        endpoint: 'https://openrouter.ai/api/v1/systemone',
+        modelName: '~typesafe/jev-latest',
+      },
+    );
   });
 });
