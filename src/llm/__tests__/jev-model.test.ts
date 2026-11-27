@@ -100,6 +100,7 @@ describe('jev provider (DOOM-JEV style controller)', () => {
     const chat = createModel({ kind: 'jev', modelName: '~typesafe/jev-latest', apiKey: 'apikey_test' });
     const turn = await streamTurn({
       chat,
+      system: '',
       messages: [
         {
           role: 'user',
@@ -147,6 +148,7 @@ describe('jev provider (DOOM-JEV style controller)', () => {
 
     const turn = await streamTurn({
       chat,
+      system: '',
       messages: [
         {
           role: 'user',
