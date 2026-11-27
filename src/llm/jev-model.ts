@@ -248,7 +248,8 @@ export function normalizeJevRoute(
   const key = apiKey?.trim() ?? '';
   const lowerEndpoint = endpoint.toLowerCase();
   // Auto-route TypeSafe direct keys (e.g., jv_live_..., jv_..., ts_...) to api.typesafe.ai
-  const looksLikeTypeSafeDirectKey = (key.startsWith('jv_') || key.startsWith('ts_')) && !key.startsWith('sk-or-');
+  const looksLikeTypeSafeDirectKey =
+    (key.startsWith('apikey_') || key.startsWith('jv_') || key.startsWith('ts_')) && !key.startsWith('sk-or-');
 
   let finalEndpoint = endpoint;
   if (looksLikeTypeSafeDirectKey && lowerEndpoint.includes('openrouter.ai')) {

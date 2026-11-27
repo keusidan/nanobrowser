@@ -76,7 +76,9 @@ describe('jev provider', () => {
   });
 
   it('auto-routes TypeSafe jv_ keys to api.typesafe.ai and strips typesafe/ prefix', () => {
-    expect(normalizeJevRoute('https://openrouter.ai/api/v1/systemone', 'typesafe/jev-1.14', 'jv_live_123')).toEqual({
+    expect(
+      normalizeJevRoute('https://openrouter.ai/api/v1/systemone', 'typesafe/jev-1.14', 'apikey_2703ed92d'),
+    ).toEqual({
       endpoint: 'https://api.typesafe.ai/v1/systemone',
       modelName: 'jev-1.14',
     });
